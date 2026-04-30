@@ -1,0 +1,230 @@
+.maze-page {
+  min-height: 100vh;
+  background: #f3f6fb;
+  color: #1f2937;
+  font-family: Arial, sans-serif;
+  padding: 30px;
+}
+
+.maze-header {
+  text-align: center;
+  margin-bottom: 25px;
+}
+
+.maze-header h1 {
+  margin-bottom: 5px;
+}
+
+.maze-layout {
+  display: grid;
+  grid-template-columns: 1fr 380px;
+  gap: 30px;
+  align-items: flex-start;
+}
+
+.maze-board,
+.blocks-panel {
+  background: white;
+  padding: 25px;
+  border-radius: 16px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+#maze {
+  display: grid;
+  grid-template-columns: repeat(5, 60px);
+  grid-template-rows: repeat(5, 60px);
+  gap: 4px;
+  justify-content: center;
+  margin-top: 20px;
+}
+
+.cell {
+  width: 60px;
+  height: 60px;
+  background: #e5e7eb;
+  border-radius: 8px;
+}
+
+.wall {
+  background: #111827;
+}
+
+.player {
+  background: #22c55e;
+  position: relative;
+}
+
+.player::after {
+  content: "🤖";
+  font-size: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+.goal {
+  background: #ef4444;
+  position: relative;
+}
+
+.goal::after {
+  content: "🎯";
+  font-size: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+.message {
+  text-align: center;
+  font-size: 18px;
+  font-weight: bold;
+  margin-top: 20px;
+}
+
+.block-buttons {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 25px;
+}
+
+.block-btn {
+  background: #2563eb;
+  color: white;
+  border: none;
+  padding: 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 15px;
+}
+
+.program-box {
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  min-height: 160px;
+  padding: 15px;
+  border-radius: 12px;
+  margin-bottom: 20px;
+}
+
+.program-step {
+  background: #dbeafe;
+  color: #1e40af;
+  padding: 8px 10px;
+  border-radius: 8px;
+  margin-bottom: 8px;
+  font-weight: bold;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.run-btn {
+  flex: 1;
+  background: #16a34a;
+  color: white;
+  border: none;
+  padding: 12px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.clear-btn {
+  flex: 1;
+  background: #dc2626;
+  color: white;
+  border: none;
+  padding: 12px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.back-link {
+  display: inline-block;
+  margin-top: 10px;
+  color: #2563eb;
+  font-weight: bold;
+  text-decoration: none;
+}
+
+@media (max-width: 900px) {
+  .maze-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.repeat-box {
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  padding: 15px;
+  border-radius: 12px;
+  margin-bottom: 25px;
+}
+
+.repeat-box h3 {
+  margin-top: 0;
+}
+
+.repeat-input {
+  width: 100%;
+  padding: 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid #fdba74;
+  box-sizing: border-box;
+}
+
+.repeat-btn {
+  width: 100%;
+  background: #f97316;
+  color: white;
+  border: none;
+  padding: 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: bold;
+}
+
+.level-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.level-btn {
+  background: #e5e7eb;
+  color: #1f2937;
+  border: none;
+  padding: 10px 16px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: bold;
+}
+
+.active-level {
+  background: #2563eb;
+  color: white;
+}
+
+.if-box {
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+}
+
+.if-btn {
+  width: 100%;
+  background: #7c3aed;
+  color: white;
+  border: none;
+  padding: 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: bold;
+}
