@@ -20,6 +20,7 @@ export default function TeacherDashboard() {
 
   const [activityType, setActivityType] = useState("maze");
   const [customMinerGames, setCustomMinerGames] = useState([]);
+  const [customMazeGames, setCustomMazeGames] = useState([]);
   const [selectedCustomGame, setSelectedCustomGame] = useState("");
 
   const [title, setTitle] = useState("Maze Game");
@@ -48,6 +49,7 @@ export default function TeacherDashboard() {
       loadClasses(user.uid);
       loadTasks(user.uid);
       loadCustomMinerGames(user.uid);
+      loadCustomMazeGames(user.uid);
     });
 
     return () => unsub();
@@ -109,6 +111,26 @@ export default function TeacherDashboard() {
     setCustomMinerGames(list);
   };
 
+  const loadCustomMazeGames = async (tid) => {
+    const q = query(
+      collection(db, "customGames"),
+      where("teacherId", "==", tid),
+      where("type", "==", "maze")
+    );
+
+    const snapshot = await getDocs(q);
+    const list = [];
+
+    snapshot.forEach((docSnap) => {
+      list.push({
+        id: docSnap.id,
+        ...docSnap.data(),
+      });
+    });
+
+    setCustomMazeGames(list);
+  };
+
   const handleActivityChange = (value) => {
     setActivityType(value);
     setSelectedCustomGame("");
@@ -137,6 +159,10 @@ export default function TeacherDashboard() {
       setTitle("Target Shooter");
       setDescription("Use angles and repeat blocks to hit the target.");
 
+    } else if (value === "custom-maze") {
+      setTitle("Custom Maze Game");
+      setDescription("Complete the custom maze challenge.");
+
     }
   };
 
@@ -151,6 +177,11 @@ export default function TeacherDashboard() {
       return;
     }
 
+    if (activityType === "custom-maze" && !selectedCustomGame) {
+      setStatus("⚠ Select a custom maze game.");
+      return;
+    }
+
     const selectedClassData = classes.find((c) => c.id === selectedClass);
 
     await addDoc(collection(db, "tasks"), {
@@ -158,7 +189,7 @@ export default function TeacherDashboard() {
       description,
       activityType,
       activityPath:
-        activityType === "maze"
+        activityType === "maze" || activityType === "custom-maze"
            ? "/maze"
            : activityType === "artist"
            ? "/artist-game"
@@ -168,7 +199,7 @@ export default function TeacherDashboard() {
            ? "/shooter-game"
            : "/miner-game",
 
-      customGameId: activityType === "custom-miner" ? selectedCustomGame : "",
+      customGameId: activityType === "custom-miner" || activityType === "custom-maze" ? selectedCustomGame : "",
 
       assignedBy: teacherId,
       assignedByName: teacherName,
@@ -220,6 +251,14 @@ export default function TeacherDashboard() {
         >
           Create Miner Game
         </button>
+
+
+        <button
+           style={{ ...styles.navBtn, marginLeft: "10px" }}
+         onClick={() => (window.location.href = "/maze-builder")}
+         >
+           Create Maze Game
+           </button>
       </div>
 
       <div style={styles.card}>
@@ -238,6 +277,7 @@ export default function TeacherDashboard() {
           <option value="custom-miner">Custom Miner Game</option>
           <option value="music">Music Game</option>
           <option value="shooter">Target Shooter</option>
+          <option value="custom-maze">Custom Maze Game</option>
         </select>
 
         {activityType === "custom-miner" && (
@@ -267,6 +307,38 @@ export default function TeacherDashboard() {
               ))}
             </select>
           </>
+        )}
+
+
+
+
+        {activityType === "custom-maze" && (
+           <>
+           <label style={styles.label}>Select Custom Maze Game</label>
+             <select
+             style={styles.input}
+               value={selectedCustomGame}
+               onChange={(e) => {
+                 const gameId = e.target.value;
+               setSelectedCustomGame(gameId);
+
+               const game = customMazeGames.find((g) => g.id === gameId);
+
+            if (game) {
+             setTitle(game.title);
+             setDescription("Custom maze challenge created by teacher.");
+              }
+             }}
+              >
+                  <option value="">Select custom maze game</option>
+
+                 {customMazeGames.map((game) => (
+                   <option key={game.id} value={game.id}>
+                 {game.title}
+                 </option>
+                 ))}
+                 </select>
+                </>
         )}
 
         <label style={styles.label}>Task Title</label>

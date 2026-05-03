@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
 
 export default function ArtistGame() {
   const canvasRef = useRef(null);
@@ -11,12 +12,11 @@ export default function ArtistGame() {
   const [program, setProgram] = useState([]);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
-  const [repeatCommand, setRepeatCommand] = useState("moveForward");
-  const [repeatTimes, setRepeatTimes] = useState(4);
+  const [activeDrag, setActiveDrag] = useState(null);
 
   const taskId = new URLSearchParams(window.location.search).get("taskId");
 
-  const commands = [
+  const paletteBlocks = [
     { type: "moveForward", label: "Move Forward 50", symbol: "⬆️" },
     { type: "turnLeft", label: "Turn Left 90°", symbol: "↩️" },
     { type: "turnRight", label: "Turn Right 90°", symbol: "↪️" },
@@ -25,35 +25,78 @@ export default function ArtistGame() {
     { type: "penRed", label: "Pen Red", symbol: "🔴" },
     { type: "penBlue", label: "Pen Blue", symbol: "🔵" },
     { type: "penGreen", label: "Pen Green", symbol: "🟢" },
+    { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
   ];
 
-  const addCommand = (cmd) => {
-    if (running) return;
-    setProgram([...program, cmd]);
-    setMessage("");
-  };
+  const makeBlock = (block) => ({
+    ...block,
+    id: crypto.randomUUID(),
+    body: block.type === "repeat" ? [] : undefined,
+  });
 
-  const addRepeatCommand = () => {
-    if (running) return;
-
-    const selected = commands.find((c) => c.type === repeatCommand);
-
-    if (!selected || repeatTimes < 1) {
-      setMessage("⚠️ Choose a command and repeat times.");
-      return;
+  const addBlockToContainer = (blocks, containerId, newBlock) => {
+    if (containerId === "program-root") {
+      return [...blocks, newBlock];
     }
 
-    setProgram([
-      ...program,
-      {
-        type: "repeat",
-        times: Number(repeatTimes),
-        command: selected,
-        symbol: "🔁",
-        label: `Repeat ${repeatTimes} times`,
-      },
-    ]);
+    return blocks.map((block) => {
+      if (block.id === containerId && block.type === "repeat") {
+        return {
+          ...block,
+          body: [...block.body, newBlock],
+        };
+      }
 
+      if (block.type === "repeat") {
+        return {
+          ...block,
+          body: addBlockToContainer(block.body, containerId, newBlock),
+        };
+      }
+
+      return block;
+    });
+  };
+
+  const updateRepeatTimes = (blocks, blockId, value) => {
+    return blocks.map((block) => {
+      if (block.id === blockId) {
+        return {
+          ...block,
+          times: Math.max(Number(value), 1),
+        };
+      }
+
+      if (block.type === "repeat") {
+        return {
+          ...block,
+          body: updateRepeatTimes(block.body, blockId, value),
+        };
+      }
+
+      return block;
+    });
+  };
+
+  const handleDragStart = (event) => {
+    setActiveDrag(event.active.data.current);
+  };
+
+  const handleDragEnd = (event) => {
+    const { active, over } = event;
+
+    setActiveDrag(null);
+
+    if (!over) return;
+
+    const draggedBlock = active.data.current;
+    const containerId = over.id;
+
+    if (!draggedBlock) return;
+
+    const newBlock = makeBlock(draggedBlock);
+
+    setProgram((prev) => addBlockToContainer(prev, containerId, newBlock));
     setMessage("");
   };
 
@@ -68,9 +111,27 @@ export default function ArtistGame() {
     setMessage("");
   };
 
+  const expandProgram = () => {
+    const expanded = [];
+
+    const expandBlock = (block) => {
+      if (block.type === "repeat") {
+        for (let i = 0; i < block.times; i++) {
+          block.body.forEach(expandBlock);
+        }
+        return;
+      }
+
+      expanded.push(block);
+    };
+
+    program.forEach(expandBlock);
+    return expanded;
+  };
+
   const runProgram = async () => {
     if (program.length === 0) {
-      setMessage("⚠️ Add some blocks first.");
+      setMessage("⚠️ Drag some blocks first.");
       return;
     }
 
@@ -91,19 +152,7 @@ export default function ArtistGame() {
     ctx.lineWidth = 4;
     ctx.lineCap = "round";
 
-    drawCharacter(ctx, x, y, angle);
-
-    const expandedProgram = [];
-
-    program.forEach((item) => {
-      if (item.type === "repeat") {
-        for (let i = 0; i < item.times; i++) {
-          expandedProgram.push(item.command);
-        }
-      } else {
-        expandedProgram.push(item);
-      }
-    });
+    const expandedProgram = expandProgram();
 
     for (let i = 0; i < expandedProgram.length; i++) {
       const cmd = expandedProgram[i];
@@ -117,13 +166,8 @@ export default function ArtistGame() {
       if (cmd.type === "penUp") penIsDown = false;
       if (cmd.type === "penDown") penIsDown = true;
 
-      if (cmd.type === "turnLeft") {
-        angle -= 90;
-      }
-
-      if (cmd.type === "turnRight") {
-        angle += 90;
-      }
+      if (cmd.type === "turnLeft") angle -= 90;
+      if (cmd.type === "turnRight") angle += 90;
 
       if (cmd.type === "moveForward") {
         const radians = (angle * Math.PI) / 180;
@@ -153,10 +197,10 @@ export default function ArtistGame() {
         x = newX;
         y = newY;
       }
-
-      
     }
+
     drawCharacter(ctx, x, y, angle);
+
     const score = calculateScore();
     setMessage(`🎨 Drawing completed! Score: ${score}`);
     await saveProgress("completed", score, expandedProgram.length);
@@ -213,101 +257,189 @@ export default function ArtistGame() {
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   return (
-    <div style={styles.page}>
-      <div style={styles.header}>
-        <h1>Artist Game</h1>
-        <p>
-          Move first if you want, then use Pen Down to start drawing.
-        </p>
-      </div>
-
-      <div style={styles.layout}>
-        <div style={styles.canvasCard}>
-          <canvas
-            ref={canvasRef}
-            width={CANVAS_SIZE}
-            height={CANVAS_SIZE}
-            style={styles.canvas}
-          />
-
-          <p style={styles.message}>{message}</p>
+    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+      <div style={styles.page}>
+        <div style={styles.header}>
+          <h1>Artist Game 🎨</h1>
+          <p>
+            Drag blocks into the program area. Use Pen Down to start drawing.
+            Repeat blocks can contain other blocks.
+          </p>
         </div>
 
-        <div style={styles.panel}>
-          <h2>Blocks</h2>
-
-          <div style={styles.blockButtons}>
-            {commands.map((cmd) => (
-              <button
-                key={cmd.type}
-                style={styles.blockBtn}
-                onClick={() => addCommand(cmd)}
-              >
-                {cmd.symbol} {cmd.label}
-              </button>
-            ))}
-          </div>
-
-          <div style={styles.repeatBox}>
-            <h3>Repeat Block</h3>
-
-            <select
-              style={styles.input}
-              value={repeatCommand}
-              onChange={(e) => setRepeatCommand(e.target.value)}
-            >
-              {commands.map((cmd) => (
-                <option key={cmd.type} value={cmd.type}>
-                  {cmd.symbol} {cmd.label}
-                </option>
-              ))}
-            </select>
-
-            <input
-              style={styles.input}
-              type="number"
-              min="1"
-              value={repeatTimes}
-              onChange={(e) => setRepeatTimes(e.target.value)}
+        <div style={styles.layout}>
+          <div style={styles.canvasCard}>
+            <canvas
+              ref={canvasRef}
+              width={CANVAS_SIZE}
+              height={CANVAS_SIZE}
+              style={styles.canvas}
             />
 
-            <button style={styles.repeatBtn} onClick={addRepeatCommand}>
-              🔁 Add Repeat Block
-            </button>
+            <p style={styles.message}>{message}</p>
           </div>
 
-          <h2>My Program</h2>
+          <div style={styles.panel}>
+            <h2>Block Palette</h2>
+            <p style={styles.smallHelp}>Drag blocks into your program.</p>
 
-          <div style={styles.programBox}>
-            {program.length === 0 ? (
-              <p>No blocks added yet.</p>
-            ) : (
-              program.map((cmd, index) => (
-                <div key={index} style={styles.programStep}>
-                  {index + 1}.{" "}
-                  {cmd.type === "repeat"
-                    ? `🔁 Repeat ${cmd.times} times → ${cmd.command.symbol} ${cmd.command.label}`
-                    : `${cmd.symbol} ${cmd.label}`}
-                </div>
-              ))
-            )}
+            <div style={styles.paletteList}>
+              {paletteBlocks.map((block, index) => (
+                <DraggablePaletteBlock
+                  key={`${block.label}-${index}`}
+                  id={`palette-${block.label}-${index}`}
+                  block={block}
+                />
+              ))}
+            </div>
           </div>
 
-          <div style={styles.actions}>
-            <button style={styles.runBtn} onClick={runProgram}>
-              ▶ Run
-            </button>
+          <div style={styles.panel}>
+            <h2>My Program</h2>
 
-            <button style={styles.clearBtn} onClick={clearCanvas}>
-              🗑 Clear
-            </button>
+            <DroppableArea id="program-root">
+              {program.length === 0 ? (
+                <p style={styles.emptyProgram}>Drop blocks here.</p>
+              ) : (
+                program.map((block) => (
+                  <ProgramBlock
+                    key={block.id}
+                    block={block}
+                    setProgram={setProgram}
+                    updateRepeatTimes={updateRepeatTimes}
+                  />
+                ))
+              )}
+            </DroppableArea>
+
+            <div style={styles.actions}>
+              <button style={styles.runBtn} onClick={runProgram}>
+                ▶ Run
+              </button>
+
+              <button style={styles.clearBtn} onClick={clearCanvas}>
+                🗑 Clear
+              </button>
+            </div>
+
+            <a style={styles.backLink} href="/student-tasks">
+              Back to Activities
+            </a>
           </div>
-
-          <a style={styles.backLink} href="/student-tasks">
-            Back to Activities
-          </a>
         </div>
       </div>
+
+      {activeDrag && (
+        <div style={styles.dragPreview}>
+          {activeDrag.symbol} {activeDrag.label}
+        </div>
+      )}
+    </DndContext>
+  );
+}
+
+function DraggablePaletteBlock({ id, block }) {
+  const { attributes, listeners, setNodeRef, transform, isDragging } =
+    useDraggable({
+      id,
+      data: block,
+    });
+
+  const style = {
+    ...styles.dragBlock,
+    ...(block.type === "repeat" ? styles.repeatDragBlock : {}),
+    ...(block.type.includes("pen") ? styles.penDragBlock : {}),
+    transform: transform
+      ? `translate3d(${transform.x}px, ${transform.y}px, 0)`
+      : undefined,
+    opacity: isDragging ? 0.4 : 1,
+  };
+
+  return (
+    <button ref={setNodeRef} style={style} {...listeners} {...attributes}>
+      {block.symbol} {block.label}
+    </button>
+  );
+}
+
+function DroppableArea({ id, children }) {
+  const { setNodeRef, isOver } = useDroppable({ id });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        ...styles.dropZone,
+        ...(isOver ? styles.dropZoneActive : {}),
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function ProgramBlock({ block, setProgram, updateRepeatTimes }) {
+  if (block.type === "repeat") {
+    return (
+      <div style={styles.programRepeatBlock}>
+        <div style={styles.repeatHeader}>
+          🔁 Repeat{" "}
+          <input
+            type="number"
+            min="1"
+            value={block.times}
+            onChange={(e) =>
+              setProgram((prev) =>
+                updateRepeatTimes(prev, block.id, e.target.value)
+              )
+            }
+            style={styles.repeatInputInline}
+          />{" "}
+          times
+        </div>
+
+        <RepeatDropZone id={block.id}>
+          {block.body.length === 0 ? (
+            <p style={styles.emptyProgram}>Drop blocks inside repeat.</p>
+          ) : (
+            block.body.map((inner) => (
+              <ProgramBlock
+                key={inner.id}
+                block={inner}
+                setProgram={setProgram}
+                updateRepeatTimes={updateRepeatTimes}
+              />
+            ))
+          )}
+        </RepeatDropZone>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        ...styles.programBlock,
+        ...(block.type.includes("pen") ? styles.penProgramBlock : {}),
+      }}
+    >
+      {block.symbol} {block.label}
+    </div>
+  );
+}
+
+function RepeatDropZone({ id, children }) {
+  const { setNodeRef, isOver } = useDroppable({ id });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        ...styles.repeatDropZone,
+        ...(isOver ? styles.dropZoneActive : {}),
+      }}
+    >
+      {children}
     </div>
   );
 }
@@ -326,15 +458,15 @@ const styles = {
   },
   layout: {
     display: "grid",
-    gridTemplateColumns: "1fr 380px",
-    gap: "30px",
+    gridTemplateColumns: "1fr 320px 420px",
+    gap: "24px",
     alignItems: "flex-start",
   },
   canvasCard: {
     background: "white",
     padding: "25px",
-    borderRadius: "16px",
-    boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
+    borderRadius: "18px",
+    boxShadow: "0 8px 22px rgba(0,0,0,0.08)",
     textAlign: "center",
     overflowX: "auto",
   },
@@ -347,61 +479,95 @@ const styles = {
   panel: {
     background: "white",
     padding: "25px",
-    borderRadius: "16px",
-    boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
+    borderRadius: "18px",
+    boxShadow: "0 8px 22px rgba(0,0,0,0.08)",
   },
-  blockButtons: {
+  smallHelp: {
+    color: "#6b7280",
+    marginTop: "-8px",
+  },
+  paletteList: {
     display: "grid",
-    gap: "10px",
-    marginBottom: "25px",
+    gap: "12px",
   },
-  blockBtn: {
+  dragBlock: {
+    width: "100%",
     background: "#2563eb",
     color: "white",
     border: "none",
-    padding: "12px",
-    borderRadius: "10px",
-    cursor: "pointer",
-  },
-  repeatBox: {
-    background: "#fff7ed",
-    border: "1px solid #fed7aa",
-    padding: "15px",
-    borderRadius: "12px",
-    marginBottom: "25px",
-  },
-  input: {
-    width: "100%",
-    padding: "10px",
-    marginBottom: "10px",
-    borderRadius: "8px",
-    border: "1px solid #fdba74",
-  },
-  repeatBtn: {
-    width: "100%",
-    background: "#f97316",
-    color: "white",
-    border: "none",
-    padding: "12px",
-    borderRadius: "10px",
-    cursor: "pointer",
+    padding: "13px",
+    borderRadius: "14px",
+    cursor: "grab",
+    fontSize: "15px",
     fontWeight: "bold",
+    textAlign: "left",
+    boxShadow: "0 5px 0 #1d4ed8",
+    touchAction: "none",
   },
-  programBox: {
+  repeatDragBlock: {
+    background: "#f97316",
+    boxShadow: "0 5px 0 #c2410c",
+  },
+  penDragBlock: {
+    background: "#7c3aed",
+    boxShadow: "0 5px 0 #5b21b6",
+  },
+  dropZone: {
+    minHeight: "430px",
     background: "#f9fafb",
-    border: "1px solid #e5e7eb",
-    minHeight: "160px",
-    padding: "15px",
-    borderRadius: "12px",
+    border: "2px dashed #cbd5e1",
+    borderRadius: "16px",
+    padding: "16px",
     marginBottom: "20px",
   },
-  programStep: {
+  dropZoneActive: {
+    background: "#dbeafe",
+    borderColor: "#2563eb",
+  },
+  emptyProgram: {
+    color: "#6b7280",
+    textAlign: "center",
+    fontWeight: "bold",
+  },
+  programBlock: {
     background: "#dbeafe",
     color: "#1e40af",
-    padding: "8px 10px",
-    borderRadius: "8px",
-    marginBottom: "8px",
+    padding: "10px 12px",
+    borderRadius: "12px",
+    marginBottom: "10px",
     fontWeight: "bold",
+  },
+  penProgramBlock: {
+    background: "#ede9fe",
+    color: "#5b21b6",
+  },
+  programRepeatBlock: {
+    background: "#fff7ed",
+    borderLeft: "7px solid #f97316",
+    borderRadius: "14px",
+    padding: "12px",
+    marginBottom: "12px",
+  },
+  repeatHeader: {
+    color: "#9a3412",
+    fontWeight: "bold",
+    marginBottom: "10px",
+  },
+  repeatInputInline: {
+    width: "60px",
+    padding: "4px",
+    borderRadius: "6px",
+    border: "1px solid #f97316",
+    fontWeight: "bold",
+    textAlign: "center",
+  },
+  repeatDropZone: {
+    minHeight: "70px",
+    background: "white",
+    border: "2px dashed #fdba74",
+    borderRadius: "12px",
+    padding: "12px",
+    marginLeft: "14px",
   },
   actions: {
     display: "flex",
@@ -414,8 +580,9 @@ const styles = {
     color: "white",
     border: "none",
     padding: "12px",
-    borderRadius: "10px",
+    borderRadius: "12px",
     cursor: "pointer",
+    fontWeight: "bold",
   },
   clearBtn: {
     flex: 1,
@@ -423,8 +590,9 @@ const styles = {
     color: "white",
     border: "none",
     padding: "12px",
-    borderRadius: "10px",
+    borderRadius: "12px",
     cursor: "pointer",
+    fontWeight: "bold",
   },
   message: {
     fontSize: "18px",
@@ -434,5 +602,17 @@ const styles = {
   backLink: {
     color: "#2563eb",
     fontWeight: "bold",
+  },
+  dragPreview: {
+    position: "fixed",
+    left: "20px",
+    bottom: "20px",
+    background: "#111827",
+    color: "white",
+    padding: "12px 16px",
+    borderRadius: "12px",
+    fontWeight: "bold",
+    pointerEvents: "none",
+    zIndex: 9999,
   },
 };

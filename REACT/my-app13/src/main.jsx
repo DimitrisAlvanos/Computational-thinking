@@ -18,6 +18,7 @@ import StudentTasks from "./StudentTasks.jsx";
 import TeacherProgress from "./TeacherProgress.jsx";
 import MusicGame from "./MusicGame.jsx";
 import ShooterGame from "./ShooterGame.jsx";
+import MazeBuilder from "./MazeBuilder.jsx";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <BrowserRouter>
@@ -38,6 +39,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
       <Route path="/miner-builder" element={<MinerBuilder />} />
       <Route path="/music-game" element={<MusicGame />} />
       <Route path="/shooter-game" element={<ShooterGame />} />
+      <Route path="/maze-builder" element={<MazeBuilder />} />
     </Routes>
   </BrowserRouter>
 );

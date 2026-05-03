@@ -1,44 +1,281 @@
 import { useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
+
+const REST = "REST";
 
 export default function MusicGame() {
   const [level, setLevel] = useState(1);
-  const [program, setProgram] = useState([]);
+  //const [unlockedLevel, setUnlockedLevel] = useState(() => {
+    //return Number(localStorage.getItem("musicUnlockedLevel")) || 1;
+  //});
+
+  const [unlockedLevel, setUnlockedLevel] = useState(10);
+
+  const [programs, setPrograms] = useState({ piano: [], violin: [] });
   const [functionBlocks, setFunctionBlocks] = useState([]);
   const [message, setMessage] = useState("");
   const [running, setRunning] = useState(false);
-  const [activeNote, setActiveNote] = useState(null);
+  const [activeNotes, setActiveNotes] = useState({ piano: null, violin: null });
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [repeatNote, setRepeatNote] = useState("C");
-  const [repeatTimes, setRepeatTimes] = useState(2);
-  const [repeatTarget, setRepeatTarget] = useState("C");
+  const [activeDrag, setActiveDrag] = useState(null);
+  const [showUnlockAnimation, setShowUnlockAnimation] = useState(false);
 
   const taskId = new URLSearchParams(window.location.search).get("taskId");
+  const violinUnlocked = level >= 6;
 
   const targets = {
-    1: ["C", "C", "G", "G", "A", "A", "G"],
-    2: ["C", "C", "G", "G", "A", "A", "G"],
-    3: ["C", "C", "G", "G", "C", "C", "G", "G"],
+    1: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
+    2: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
+    3: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
+    4: {
+      piano: [
+        "C",
+        "C",
+        "G",
+        "G",
+        "A",
+        "A",
+        "G",
+        REST,
+        "F",
+        "F",
+        "E",
+        "E",
+        "D",
+        "D",
+        "C",
+      ],
+      violin: [],
+    },
+    5: { piano: ["C", "D", "E", "D", "B"], violin: [] },
+    6: {
+      piano: ["E", "D", "C", "D", "E"],
+      violin: ["C", REST, "D", REST, "E"],
+    },
+    7: {
+      piano: ["C", "D", "E", "F"],
+      violin: ["F", "E", "D", "C"],
+    },
+    8: {
+      piano: ["F", "E", REST, "D", "C"],
+      violin: ["C", REST, "D", REST, "E", "F"],
+    },
+    9: {
+      piano: ["C", "E", "G", REST, "F", "D", "C"],
+      violin: ["G", "E", "C", REST, "D", "F", "G"],
+    },
+    10: {
+      piano: [
+        "C",
+        "D",
+        "E",
+        "F",
+        REST,
+        "G",
+        "A",
+        "G",
+        "F",
+        "E",
+        "D",
+        "C",
+      ],
+      violin: ["C", REST, "E", REST, "G", REST, "B", "A", "G", "E", "C"],
+    },
   };
 
   const target = targets[level];
 
-  const notes = ["C", "G", "A"];
+  const notesByLevel = {
+    1: ["C", "G", "A"],
+    2: ["C", "G", "A"],
+    3: ["C", "G", "A"],
+    4: ["C", "D", "E", "F", "G", "A", "B"],
+    5: ["C", "D", "E", "F", "G", "A", "B"],
+    6: ["C", "D", "E", "F", "G", "A", "B"],
+    7: ["C", "D", "E", "F", "G", "A", "B"],
+    8: ["C", "D", "E", "F", "G", "A", "B"],
+    9: ["C", "D", "E", "F", "G", "A", "B"],
+    10: ["C", "D", "E", "F", "G", "A", "B"],
+  };
+
+  const notes = notesByLevel[level];
+
+  const paletteBlocks = [
+    { type: "note", note: notes[0], label: "Play Note", symbol: "🎵" },
+    { type: "rest", label: "Rest", symbol: "⏸" },
+    { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
+    { type: "function", label: "Call Function", symbol: "🧩", notes: [] },
+  ];
+
+  const availableBlocks = paletteBlocks.filter((block) => {
+    if (block.type === "repeat" && level < 2) return false;
+    if (block.type === "function" && level < 3) return false;
+    return true;
+  });
 
   const changeLevel = (newLevel) => {
     if (running) return;
+
+    if (newLevel > unlockedLevel) {
+      setMessage("🔒 Complete the previous level first!");
+      return;
+    }
+
+    if (newLevel >= 6 && level < 6) {
+      setShowUnlockAnimation(true);
+
+      setTimeout(() => {
+        setShowUnlockAnimation(false);
+      }, 3000);
+    }
+
     setLevel(newLevel);
-    setProgram([]);
+    setPrograms({ piano: [], violin: [] });
     setFunctionBlocks([]);
     setMessage("");
-    setActiveNote(null);
+    setActiveNotes({ piano: null, violin: null });
     setActiveIndex(-1);
   };
 
-  const addNote = (note) => {
-    if (running) return;
-    setProgram([...program, { type: "note", note }]);
+  const makeBlock = (block) => {
+    if (block.type === "repeat") {
+      return {
+        ...block,
+        id: crypto.randomUUID(),
+        body: [],
+        times: 2,
+      };
+    }
+
+    if (block.type === "function") {
+      return {
+        ...block,
+        id: crypto.randomUUID(),
+        notes: [...functionBlocks],
+        label: `Call Function (${functionBlocks.join(" ") || "empty"})`,
+      };
+    }
+
+    if (block.type === "note") {
+      return {
+        ...block,
+        id: crypto.randomUUID(),
+        note: notes[0],
+        label: "Play Note",
+      };
+    }
+
+    return {
+      ...block,
+      id: crypto.randomUUID(),
+    };
+  };
+
+  const addBlockToContainer = (blocks, containerId, newBlock) => {
+    if (containerId === "program-root") return [...blocks, newBlock];
+
+    return blocks.map((block) => {
+      if (block.id === containerId && block.type === "repeat") {
+        return {
+          ...block,
+          body: [...block.body, newBlock],
+        };
+      }
+
+      if (block.type === "repeat") {
+        return {
+          ...block,
+          body: addBlockToContainer(block.body, containerId, newBlock),
+        };
+      }
+
+      return block;
+    });
+  };
+
+  const updateRepeatTimes = (blocks, blockId, value) => {
+    return blocks.map((block) => {
+      if (block.id === blockId) {
+        return {
+          ...block,
+          times: Math.max(Number(value), 1),
+        };
+      }
+
+      if (block.type === "repeat") {
+        return {
+          ...block,
+          body: updateRepeatTimes(block.body, blockId, value),
+        };
+      }
+
+      return block;
+    });
+  };
+
+  const updateNoteBlock = (blocks, blockId, newNote) => {
+    return blocks.map((block) => {
+      if (block.id === blockId && block.type === "note") {
+        return {
+          ...block,
+          note: newNote,
+        };
+      }
+
+      if (block.type === "repeat") {
+        return {
+          ...block,
+          body: updateNoteBlock(block.body, blockId, newNote),
+        };
+      }
+
+      return block;
+    });
+  };
+
+  const updateInstrumentProgram = (instrument, updater) => {
+    setPrograms((prev) => ({
+      ...prev,
+      [instrument]:
+        typeof updater === "function" ? updater(prev[instrument]) : updater,
+    }));
+  };
+
+  const handleDragStart = (event) => {
+    setActiveDrag(event.active.data.current);
+  };
+
+  const handleDragEnd = (event) => {
+    const { active, over } = event;
+    setActiveDrag(null);
+
+    if (!over) return;
+
+    const draggedBlock = active.data.current;
+    const dropData = over.data.current;
+
+    if (!draggedBlock || !dropData) return;
+
+    if (draggedBlock.type === "function" && functionBlocks.length === 0) {
+      setMessage("⚠️ Create a function first.");
+      return;
+    }
+
+    const { instrument, containerId } = dropData;
+
+    if (instrument === "violin" && !violinUnlocked) {
+      setMessage("🎻 Violin unlocks at Level 6.");
+      return;
+    }
+
+    const newBlock = makeBlock(draggedBlock);
+
+    updateInstrumentProgram(instrument, (prev) =>
+      addBlockToContainer(prev, containerId, newBlock)
+    );
+
     setMessage("");
   };
 
@@ -48,136 +285,141 @@ export default function MusicGame() {
     setMessage("");
   };
 
-  const addRepeat = () => {
-    if (running) return;
-
-    let command;
-
-    if (repeatTarget === "function") {
-      if (functionBlocks.length === 0) {
-        setMessage("⚠️ Create a function first.");
-        return;
-      }
-
-      command = {
-        type: "function",
-        notes: [...functionBlocks],
-      };
-    } else {
-      command = {
-        type: "note",
-        note: repeatNote,
-      };
-    }
-
-    setProgram([
-      ...program,
-      {
-        type: "repeat",
-        times: Number(repeatTimes),
-        command,
-      },
-    ]);
-
-    setMessage("");
-  };
-
-  const callFunction = () => {
-    if (running) return;
-
-    if (functionBlocks.length === 0) {
-      setMessage("⚠️ Create a function first.");
-      return;
-    }
-
-    setProgram([
-      ...program,
-      {
-        type: "function",
-        notes: [...functionBlocks],
-      },
-    ]);
-
-    setMessage("");
-  };
-
-  const clearProgram = () => {
-    if (running) return;
-    setProgram([]);
-    setMessage("");
-    setActiveNote(null);
-    setActiveIndex(-1);
-  };
-
   const clearFunction = () => {
     if (running) return;
     setFunctionBlocks([]);
     setMessage("");
   };
 
-  const playSound = async (note) => {
-    const audio = new Audio(`/sounds/piano-${note.toLowerCase()}.mp3`);
-    audio.currentTime = 0;
-    await audio.play();
+  const clearProgram = (instrument) => {
+    if (running) return;
+    updateInstrumentProgram(instrument, []);
+    setMessage("");
   };
 
-  const expandProgram = () => {
+  const clearAllPrograms = () => {
+    if (running) return;
+    setPrograms({ piano: [], violin: [] });
+    setMessage("");
+    setActiveNotes({ piano: null, violin: null });
+    setActiveIndex(-1);
+  };
+
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const playSound = async (instrument, note) => {
+    if (note === REST || !note) return;
+
+    const audio = new Audio(`/sounds/${instrument}-${note.toLowerCase()}.mp3`);
+    audio.currentTime = 0;
+
+    if (instrument === "piano") {
+      await wait(80);
+    }
+
+    await audio.play();
+
+    setTimeout(() => {
+      audio.pause();
+      audio.currentTime = 0;
+    }, 700);
+  };
+
+  const expandProgram = (program) => {
     const expanded = [];
 
-    const expandItem = (item) => {
-      if (item.type === "note") {
-        expanded.push(item.note);
+    const expandBlock = (block) => {
+      if (block.type === "note") expanded.push(block.note);
+      if (block.type === "rest") expanded.push(REST);
+      if (block.type === "function") {
+        block.notes.forEach((n) => expanded.push(n));
       }
 
-      if (item.type === "function") {
-        item.notes.forEach((n) => expanded.push(n));
-      }
-
-      if (item.type === "repeat") {
-        for (let i = 0; i < item.times; i++) {
-          expandItem(item.command);
+      if (block.type === "repeat") {
+        for (let i = 0; i < block.times; i++) {
+          block.body.forEach(expandBlock);
         }
       }
     };
 
-    program.forEach(expandItem);
+    program.forEach(expandBlock);
     return expanded;
   };
 
   const runProgram = async () => {
-    if (program.length === 0) {
-      setMessage("⚠️ Add blocks first!");
+    if (programs.piano.length === 0 && (!violinUnlocked || programs.violin.length === 0)) {
+      setMessage("⚠️ Drag some blocks first!");
       return;
     }
 
-    const expanded = expandProgram();
+    const expandedPiano = expandProgram(programs.piano);
+    const expandedViolin = violinUnlocked ? expandProgram(programs.violin) : [];
 
     setRunning(true);
-    setMessage("▶️ Playing melody...");
+    setMessage(
+      violinUnlocked ? "▶️ Playing piano and violin..." : "▶️ Playing piano..."
+    );
 
-    for (let i = 0; i < expanded.length; i++) {
-      setActiveNote(expanded[i]);
+    const maxLength = Math.max(expandedPiano.length, expandedViolin.length);
+
+    for (let i = 0; i < maxLength; i++) {
+      const pianoNote = expandedPiano[i] || REST;
+      const violinNote = violinUnlocked ? expandedViolin[i] || REST : REST;
+
       setActiveIndex(i);
+      setActiveNotes({
+        piano: pianoNote === REST ? null : pianoNote,
+        violin: violinNote === REST ? null : violinNote,
+      });
 
-      await playSound(expanded[i]);
-      await wait(600);
+      await Promise.all([
+        playSound("piano", pianoNote),
+        violinUnlocked ? playSound("violin", violinNote) : Promise.resolve(),
+      ]);
 
-      setActiveNote(null);
+      await wait(pianoNote === REST && violinNote === REST ? 1000 : 750);
+
+      setActiveNotes({ piano: null, violin: null });
       await wait(120);
     }
 
-    const correct = JSON.stringify(expanded) === JSON.stringify(target);
+    const correct =
+      JSON.stringify(expandedPiano) === JSON.stringify(target.piano) &&
+      (!violinUnlocked ||
+        JSON.stringify(expandedViolin) === JSON.stringify(target.violin));
 
     if (correct) {
       const score = calculateScore();
-      setMessage(`🎉 Correct melody! Score: ${score}`);
-      await saveProgress("completed", score, expanded.length);
+      const nextUnlockedLevel = Math.min(level + 1, 10);
+
+      if (nextUnlockedLevel > unlockedLevel) {
+        setUnlockedLevel(nextUnlockedLevel);
+        localStorage.setItem("musicUnlockedLevel", String(nextUnlockedLevel));
+      }
+
+      if (level < 10) {
+        setMessage(
+          `🎉 Correct! Level ${nextUnlockedLevel} unlocked! Score: ${score}`
+        );
+      } else {
+        setMessage(`🏆 Perfect! You completed all levels! Score: ${score}`);
+      }
+
+      await saveProgress(
+        "completed",
+        score,
+        expandedPiano.length + expandedViolin.length
+      );
     } else {
       setMessage("❌ Wrong melody. Try again!");
-      await saveProgress("failed", 0, expanded.length);
+      await saveProgress(
+        "failed",
+        0,
+        expandedPiano.length + expandedViolin.length
+      );
     }
 
-    setActiveNote(null);
+    setActiveNotes({ piano: null, violin: null });
     setActiveIndex(-1);
     setRunning(false);
   };
@@ -187,9 +429,19 @@ export default function MusicGame() {
       1: 7,
       2: 4,
       3: 2,
+      4: 8,
+      5: 5,
+      6: 8,
+      7: 8,
+      8: 9,
+      9: 10,
+      10: 14,
     };
 
-    const penalty = Math.max(program.length - optimalBlocks[level], 0) * 10;
+    const totalBlocks =
+      programs.piano.length + (violinUnlocked ? programs.violin.length : 0);
+
+    const penalty = Math.max(totalBlocks - optimalBlocks[level], 0) * 10;
     return Math.max(100 - penalty, 10);
   };
 
@@ -211,260 +463,519 @@ export default function MusicGame() {
       level,
       status,
       score,
-      commandsUsed: program.length,
+      commandsUsed:
+        programs.piano.length + (violinUnlocked ? programs.violin.length : 0),
       expandedCommandsUsed,
       completedAt: Date.now(),
     });
   };
 
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-  const renderProgramBlock = (block, index) => {
-    if (block.type === "note") {
-      return (
-        <span key={index} style={styles.programNote}>
-          🎹 {block.note}
-        </span>
-      );
-    }
-
-    if (block.type === "function") {
-      return (
-        <span key={index} style={styles.functionCall}>
-          🧩 Call Function ({block.notes.join(" ")})
-        </span>
-      );
-    }
-
-    if (block.type === "repeat") {
-      if (block.command.type === "function") {
-        return (
-          <span key={index} style={styles.repeatNote}>
-            🔁 Repeat {block.times}x → Function
-          </span>
-        );
-      }
-
-      return (
-        <span key={index} style={styles.repeatNote}>
-          🔁 Repeat {block.times}x → {block.command.note}
-        </span>
-      );
-    }
-  };
-
   return (
-    <div style={styles.page}>
-      <div style={styles.header}>
-        <h1 style={styles.title}>Music Builder 🎵</h1>
-        <p style={styles.subtitle}>
-          Build melodies using sequences, loops and functions.
-        </p>
+    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+      <div style={styles.page}>
+        <style>
+          {`
+            @keyframes unlockPop {
+              0% { transform: scale(0.4) rotate(-8deg); opacity: 0; }
+              60% { transform: scale(1.08) rotate(2deg); opacity: 1; }
+              100% { transform: scale(1) rotate(0deg); opacity: 1; }
+            }
 
-        <div style={styles.levelButtons}>
-          <button
-            style={level === 1 ? styles.activeLevelBtn : styles.levelBtn}
-            onClick={() => changeLevel(1)}
-          >
-            Level 1: Sequence
-          </button>
+            @keyframes shine {
+              0% { left: -120%; }
+              100% { left: 120%; }
+            }
 
-          <button
-            style={level === 2 ? styles.activeLevelBtn : styles.levelBtn}
-            onClick={() => changeLevel(2)}
-          >
-            Level 2: Repeat
-          </button>
+            @keyframes confettiFall {
+              0% { transform: translateY(-80px) rotate(0deg); opacity: 1; }
+              100% { transform: translateY(320px) rotate(360deg); opacity: 0; }
+            }
+          `}
+        </style>
 
-          <button
-            style={level === 3 ? styles.activeLevelBtn : styles.levelBtn}
-            onClick={() => changeLevel(3)}
-          >
-            Level 3: Functions
-          </button>
+        {showUnlockAnimation && (
+          <div style={styles.unlockOverlay}>
+            <div style={styles.confettiBox}>
+              {["🎵", "🎻", "✨", "🎶", "⭐", "🎵", "✨", "🎻"].map(
+                (item, i) => (
+                  <span
+                    key={i}
+                    style={{
+                      ...styles.confetti,
+                      left: `${10 + i * 11}%`,
+                      animationDelay: `${i * 0.15}s`,
+                    }}
+                  >
+                    {item}
+                  </span>
+                )
+              )}
+            </div>
+
+            <div style={styles.unlockCard}>
+              <div style={styles.shineEffect}></div>
+
+              <div style={styles.unlockIcon}>🎻</div>
+              <h1 style={styles.unlockTitle}>Violin Unlocked!</h1>
+              <p style={styles.unlockText}>
+                New instrument available from Level 6.
+              </p>
+            </div>
+          </div>
+        )}
+
+        <div style={styles.header}>
+          <h1 style={styles.title}>Music Builder 🎵</h1>
+          <p style={styles.subtitle}>
+            Piano starts from Level 1. Violin unlocks from Level 6.
+          </p>
+
+          <div style={styles.levelButtons}>
+            {Array.from({ length: 10 }, (_, i) => i + 1).map((levelNumber) => {
+              const locked = levelNumber > unlockedLevel;
+
+              return (
+                <button
+                  key={levelNumber}
+                  style={{
+                    ...(level === levelNumber
+                      ? styles.activeLevelBtn
+                      : styles.levelBtn),
+                    ...(locked ? styles.lockedLevelBtn : {}),
+                  }}
+                  onClick={() => changeLevel(levelNumber)}
+                  disabled={locked}
+                >
+                  {locked ? "🔒" : "✅"} Level {levelNumber}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
 
-      <div style={styles.layout}>
-        <div style={styles.mainCard}>
-          <h2>Target Melody</h2>
+        <div style={styles.layout}>
+          <div style={styles.mainCard}>
+            <h2>Target Melody</h2>
 
-          <div style={styles.sheet}>
-            {target.map((note, i) => (
-              <div
-                key={i}
-                style={{
-                  ...styles.noteBubble,
-                  ...(activeIndex === i ? styles.activeBubble : {}),
-                }}
-              >
-                <span style={styles.noteIcon}>♪</span>
-                <strong>{note}</strong>
-              </div>
-            ))}
-          </div>
-
-          <div style={styles.piano}>
-            {["C", "D", "E", "F", "G", "A", "B"].map((note) => (
-              <div
-                key={note}
-                style={{
-                  ...styles.whiteKey,
-                  ...(activeNote === note ? styles.activeKey : {}),
-                  ...(!notes.includes(note) ? styles.disabledKey : {}),
-                }}
-              >
-                <span>{note}</span>
-              </div>
-            ))}
-          </div>
-
-          <p style={styles.message}>{message}</p>
-        </div>
-
-        <div style={styles.panel}>
-          <h2>Note Blocks</h2>
-
-          <div style={styles.blocks}>
-            {notes.map((note) => (
-              <button
-                key={note}
-                style={{
-                  ...styles.blockBtn,
-                  ...(activeNote === note ? styles.activeBlockBtn : {}),
-                }}
-                onClick={() => addNote(note)}
-              >
-                🎹 Play {note}
-              </button>
-            ))}
-          </div>
-
-          {level >= 2 && (
-            <div style={styles.repeatBox}>
-              <h3>Repeat Block</h3>
-
-              {level === 3 && (
-                <select
-                  style={styles.input}
-                  value={repeatTarget}
-                  onChange={(e) => setRepeatTarget(e.target.value)}
-                >
-                  <option value="C">Repeat Note C</option>
-                  <option value="G">Repeat Note G</option>
-                  <option value="A">Repeat Note A</option>
-                  <option value="function">Repeat Function</option>
-                </select>
-              )}
-
-              {level === 2 && (
-                <select
-                  style={styles.input}
-                  value={repeatNote}
-                  onChange={(e) => setRepeatNote(e.target.value)}
-                >
-                  {notes.map((note) => (
-                    <option key={note} value={note}>
-                      🎹 {note}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              {level === 3 && repeatTarget !== "function" && (
-                <select
-                  style={styles.input}
-                  value={repeatNote}
-                  onChange={(e) => setRepeatNote(e.target.value)}
-                >
-                  {notes.map((note) => (
-                    <option key={note} value={note}>
-                      🎹 {note}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <input
-                style={styles.input}
-                type="number"
-                min="1"
-                value={repeatTimes}
-                onChange={(e) => setRepeatTimes(e.target.value)}
+            <div style={styles.targetGrid}>
+              <TargetTrack
+                title="🎹 Piano Target"
+                target={target.piano}
+                activeIndex={activeIndex}
               />
 
-              <button style={styles.repeatBtn} onClick={addRepeat}>
-                🔁 Add Repeat
-              </button>
+              {violinUnlocked && (
+                <TargetTrack
+                  title="🎻 Violin Target"
+                  target={target.violin}
+                  activeIndex={activeIndex}
+                />
+              )}
             </div>
-          )}
 
-          {level === 3 && (
-            <div style={styles.functionBox}>
-              <h3>Function Builder</h3>
-              <p style={styles.hint}>
-                Create a reusable melody function, then call it or repeat it.
-              </p>
+            <div
+              style={{
+                ...styles.instrumentPreviewGrid,
+                gridTemplateColumns: violinUnlocked ? "1fr 1fr" : "1fr",
+              }}
+            >
+              <InstrumentKeyboard
+                title="🎹 Piano"
+                notes={notes}
+                activeNote={activeNotes.piano}
+              />
 
-              <div style={styles.blocks}>
-                {notes.map((note) => (
-                  <button
-                    key={note}
-                    style={styles.functionBtn}
-                    onClick={() => addNoteToFunction(note)}
-                  >
-                    Add {note} to Function
-                  </button>
-                ))}
-              </div>
+              {violinUnlocked && (
+                <ViolinStrings
+                  title="🎻 Violin"
+                  notes={notes}
+                  activeNote={activeNotes.violin}
+                />
+              )}
+            </div>
 
-              <div style={styles.functionPreview}>
-                {functionBlocks.length === 0
-                  ? "Function is empty"
-                  : functionBlocks.map((n, i) => (
-                      <span key={i} style={styles.programNote}>
-                        {n}
-                      </span>
-                    ))}
-              </div>
+            <p style={styles.message}>{message}</p>
+          </div>
 
-              <div style={styles.actions}>
-                <button style={styles.runBtn} onClick={callFunction}>
-                  🧩 Call Function
-                </button>
+          <div style={styles.panel}>
+            <h2>Block Palette</h2>
+            <p style={styles.smallHelp}>Drag blocks into your program.</p>
 
-                <button style={styles.clearBtn} onClick={clearFunction}>
+            <div style={styles.paletteList}>
+              {availableBlocks.map((block, index) => (
+                <DraggablePaletteBlock
+                  key={`${block.label}-${index}`}
+                  id={`palette-${block.label}-${index}`}
+                  block={block}
+                />
+              ))}
+            </div>
+
+            {level >= 3 && (
+              <div style={styles.functionBox}>
+                <h3>Function Builder</h3>
+
+                <div style={styles.functionButtons}>
+                  {notes.map((note) => (
+                    <button
+                      key={note}
+                      style={styles.functionBtn}
+                      onClick={() => addNoteToFunction(note)}
+                    >
+                      Add {note}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={styles.functionPreview}>
+                  {functionBlocks.length === 0
+                    ? "Function is empty"
+                    : functionBlocks.map((n, i) => (
+                        <span key={i} style={styles.functionNote}>
+                          {n}
+                        </span>
+                      ))}
+                </div>
+
+                <button style={styles.clearFunctionBtn} onClick={clearFunction}>
                   Clear Function
                 </button>
               </div>
-            </div>
-          )}
-
-          <h2>My Program</h2>
-
-          <div style={styles.programBox}>
-            {program.length === 0 ? (
-              <p style={styles.emptyText}>No blocks yet</p>
-            ) : (
-              program.map((block, i) => renderProgramBlock(block, i))
             )}
           </div>
 
-          <div style={styles.actions}>
-            <button style={styles.runBtn} onClick={runProgram}>
-              ▶ Run
-            </button>
+          <div style={styles.programPanel}>
+            <h2>My Program</h2>
 
-            <button style={styles.clearBtn} onClick={clearProgram}>
-              🗑 Clear
-            </button>
+            <div
+              style={{
+                ...styles.programColumns,
+                gridTemplateColumns: violinUnlocked ? "1fr 1fr" : "1fr",
+              }}
+            >
+              <ProgramColumn
+                title="🎹 Piano Program"
+                instrument="piano"
+                program={programs.piano}
+                notes={notes}
+                setPrograms={setPrograms}
+                clearProgram={clearProgram}
+                updateRepeatTimes={updateRepeatTimes}
+                updateNoteBlock={updateNoteBlock}
+              />
+
+              {violinUnlocked && (
+                <ProgramColumn
+                  title="🎻 Violin Program"
+                  instrument="violin"
+                  program={programs.violin}
+                  notes={notes}
+                  setPrograms={setPrograms}
+                  clearProgram={clearProgram}
+                  updateRepeatTimes={updateRepeatTimes}
+                  updateNoteBlock={updateNoteBlock}
+                />
+              )}
+            </div>
+
+            <div style={styles.actions}>
+              <button style={styles.runBtn} onClick={runProgram}>
+                ▶ Run
+              </button>
+
+              <button style={styles.clearBtn} onClick={clearAllPrograms}>
+                🗑 Clear All
+              </button>
+            </div>
+
+            <a style={styles.backLink} href="/student-tasks">
+              Back to Activities
+            </a>
           </div>
-
-          <a style={styles.backLink} href="/student-tasks">
-            Back to Activities
-          </a>
         </div>
       </div>
+
+      {activeDrag && (
+        <div style={styles.dragPreview}>
+          {activeDrag.symbol} {activeDrag.label}
+        </div>
+      )}
+    </DndContext>
+  );
+}
+
+function TargetTrack({ title, target, activeIndex }) {
+  return (
+    <div style={styles.targetTrack}>
+      <h3>{title}</h3>
+
+      <div style={styles.sheet}>
+        {target.map((note, i) => (
+          <div
+            key={i}
+            style={{
+              ...styles.noteBubble,
+              ...(activeIndex === i ? styles.activeBubble : {}),
+              ...(note === REST ? styles.restBubble : {}),
+            }}
+          >
+            <span style={styles.noteIcon}>{note === REST ? "⏸" : "♪"}</span>
+            <strong>{note === REST ? "Rest" : note}</strong>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function InstrumentKeyboard({ title, notes, activeNote }) {
+  return (
+    <div style={styles.instrumentBox}>
+      <h3>{title}</h3>
+
+      <div style={styles.piano}>
+        {["C", "D", "E", "F", "G", "A", "B"].map((note) => (
+          <div
+            key={note}
+            style={{
+              ...styles.whiteKey,
+              ...(activeNote === note ? styles.activeKey : {}),
+              ...(!notes.includes(note) ? styles.disabledKey : {}),
+            }}
+          >
+            <span>{note}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ViolinStrings({ title, notes, activeNote }) {
+  return (
+    <div style={styles.instrumentBox}>
+      <h3>{title}</h3>
+
+      <div style={styles.violinBody}>
+        {["G", "D", "A", "E"].map((stringNote) => (
+          <div key={stringNote} style={styles.violinStringRow}>
+            <span style={styles.stringLabel}>{stringNote}</span>
+
+            <div
+              style={{
+                ...styles.violinString,
+                ...(activeNote === stringNote ? styles.activeString : {}),
+                ...(!notes.includes(stringNote) ? styles.disabledString : {}),
+              }}
+            />
+
+            <span style={styles.stringLabel}>{stringNote}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function DraggablePaletteBlock({ id, block }) {
+  const { attributes, listeners, setNodeRef, transform, isDragging } =
+    useDraggable({
+      id,
+      data: block,
+    });
+
+  const style = {
+    ...styles.dragBlock,
+    ...(block.type === "rest" ? styles.restDragBlock : {}),
+    ...(block.type === "repeat" ? styles.repeatDragBlock : {}),
+    ...(block.type === "function" ? styles.functionDragBlock : {}),
+    transform: transform
+      ? `translate3d(${transform.x}px, ${transform.y}px, 0)`
+      : undefined,
+    opacity: isDragging ? 0.4 : 1,
+  };
+
+  return (
+    <button ref={setNodeRef} style={style} {...listeners} {...attributes}>
+      {block.symbol} {block.label}
+    </button>
+  );
+}
+
+function DroppableArea({ instrument, children }) {
+  const { setNodeRef, isOver } = useDroppable({
+    id: `program-${instrument}`,
+    data: {
+      instrument,
+      containerId: "program-root",
+    },
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        ...styles.dropZone,
+        ...(isOver ? styles.dropZoneActive : {}),
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function ProgramColumn({
+  title,
+  instrument,
+  program,
+  notes,
+  setPrograms,
+  clearProgram,
+  updateRepeatTimes,
+  updateNoteBlock,
+}) {
+  return (
+    <div style={styles.programColumn}>
+      <div style={styles.programColumnHeader}>
+        <h3>{title}</h3>
+
+        <button
+          style={styles.smallClearBtn}
+          onClick={() => clearProgram(instrument)}
+        >
+          Clear
+        </button>
+      </div>
+
+      <DroppableArea instrument={instrument}>
+        {program.length === 0 ? (
+          <p style={styles.emptyProgram}>Drop blocks here.</p>
+        ) : (
+          program.map((block) => (
+            <ProgramBlock
+              key={block.id}
+              block={block}
+              instrument={instrument}
+              notes={notes}
+              setPrograms={setPrograms}
+              updateRepeatTimes={updateRepeatTimes}
+              updateNoteBlock={updateNoteBlock}
+            />
+          ))
+        )}
+      </DroppableArea>
+    </div>
+  );
+}
+
+function ProgramBlock({
+  block,
+  instrument,
+  notes,
+  setPrograms,
+  updateRepeatTimes,
+  updateNoteBlock,
+}) {
+  const updateInstrument = (updater) => {
+    setPrograms((prev) => ({
+      ...prev,
+      [instrument]: updater(prev[instrument]),
+    }));
+  };
+
+  if (block.type === "repeat") {
+    return (
+      <div style={styles.programRepeatBlock}>
+        <div style={styles.repeatHeader}>
+          🔁 Repeat{" "}
+          <input
+            type="number"
+            min="1"
+            value={block.times}
+            onChange={(e) =>
+              updateInstrument((prev) =>
+                updateRepeatTimes(prev, block.id, e.target.value)
+              )
+            }
+            style={styles.repeatInputInline}
+          />{" "}
+          times
+        </div>
+
+        <RepeatDropZone id={block.id} instrument={instrument}>
+          {block.body.length === 0 ? (
+            <p style={styles.emptyProgram}>Drop blocks inside repeat.</p>
+          ) : (
+            block.body.map((inner) => (
+              <ProgramBlock
+                key={inner.id}
+                block={inner}
+                instrument={instrument}
+                notes={notes}
+                setPrograms={setPrograms}
+                updateRepeatTimes={updateRepeatTimes}
+                updateNoteBlock={updateNoteBlock}
+              />
+            ))
+          )}
+        </RepeatDropZone>
+      </div>
+    );
+  }
+
+  if (block.type === "function") {
+    return (
+      <div style={styles.functionProgramBlock}>
+        🧩 Call Function ({block.notes.join(" ")})
+      </div>
+    );
+  }
+
+  if (block.type === "rest") {
+    return <div style={styles.restProgramBlock}>⏸ Rest / Wait</div>;
+  }
+
+  return (
+    <div style={styles.programBlock}>
+      <span>{block.symbol} Play</span>
+
+      <select
+        value={block.note}
+        onChange={(e) =>
+          updateInstrument((prev) =>
+            updateNoteBlock(prev, block.id, e.target.value)
+          )
+        }
+        style={styles.noteSelect}
+      >
+        {notes.map((note) => (
+          <option key={note} value={note}>
+            {note}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function RepeatDropZone({ id, instrument, children }) {
+  const { setNodeRef, isOver } = useDroppable({
+    id,
+    data: {
+      instrument,
+      containerId: id,
+    },
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        ...styles.repeatDropZone,
+        ...(isOver ? styles.dropZoneActive : {}),
+      }}
+    >
+      {children}
     </div>
   );
 }
@@ -514,10 +1025,16 @@ const styles = {
     cursor: "pointer",
     fontWeight: "bold",
   },
+  lockedLevelBtn: {
+    opacity: 0.45,
+    cursor: "not-allowed",
+    background: "#9ca3af",
+    color: "#374151",
+  },
   layout: {
     display: "grid",
-    gridTemplateColumns: "1fr 400px",
-    gap: "30px",
+    gridTemplateColumns: "1fr 320px 620px",
+    gap: "24px",
     alignItems: "flex-start",
   },
   mainCard: {
@@ -527,16 +1044,25 @@ const styles = {
     boxShadow: "0 15px 35px rgba(0,0,0,0.12)",
     textAlign: "center",
   },
+  targetGrid: {
+    display: "grid",
+    gap: "18px",
+  },
+  targetTrack: {
+    background: "#f8fafc",
+    padding: "16px",
+    borderRadius: "18px",
+    border: "2px solid #e0e7ff",
+  },
   sheet: {
     display: "flex",
     justifyContent: "center",
     gap: "12px",
     flexWrap: "wrap",
     background: "#f8fafc",
-    padding: "22px",
+    padding: "18px",
     borderRadius: "18px",
     border: "2px dashed #c7d2fe",
-    marginBottom: "30px",
   },
   noteBubble: {
     width: "64px",
@@ -551,6 +1077,10 @@ const styles = {
     fontSize: "18px",
     transition: "all 0.25s ease",
   },
+  restBubble: {
+    background: "#e2e8f0",
+    color: "#334155",
+  },
   activeBubble: {
     background: "#facc15",
     color: "#111827",
@@ -560,27 +1090,37 @@ const styles = {
   noteIcon: {
     fontSize: "20px",
   },
+  instrumentPreviewGrid: {
+    display: "grid",
+    gap: "16px",
+    marginTop: "24px",
+  },
+  instrumentBox: {
+    background: "#f9fafb",
+    border: "1px solid #e5e7eb",
+    borderRadius: "18px",
+    padding: "14px",
+  },
   piano: {
     display: "flex",
     justifyContent: "center",
-    gap: "4px",
-    marginTop: "20px",
-    marginBottom: "20px",
+    gap: "3px",
+    marginTop: "12px",
   },
   whiteKey: {
-    width: "70px",
-    height: "220px",
+    width: "38px",
+    height: "140px",
     background: "white",
     border: "2px solid #111827",
-    borderRadius: "0 0 12px 12px",
+    borderRadius: "0 0 10px 10px",
     display: "flex",
     alignItems: "flex-end",
     justifyContent: "center",
-    paddingBottom: "14px",
+    paddingBottom: "10px",
     fontWeight: "bold",
-    fontSize: "20px",
+    fontSize: "15px",
     transition: "all 0.18s ease",
-    boxShadow: "0 6px 0 #d1d5db",
+    boxShadow: "0 5px 0 #d1d5db",
   },
   activeKey: {
     background: "#93c5fd",
@@ -590,50 +1130,106 @@ const styles = {
   disabledKey: {
     opacity: 0.35,
   },
+  violinBody: {
+    background: "linear-gradient(135deg, #7c2d12, #451a03)",
+    borderRadius: "80px",
+    padding: "24px 18px",
+    minHeight: "140px",
+    display: "grid",
+    gap: "18px",
+    boxShadow: "inset 0 0 20px rgba(0,0,0,0.35)",
+  },
+  violinStringRow: {
+    display: "grid",
+    gridTemplateColumns: "24px 1fr 24px",
+    alignItems: "center",
+    gap: "8px",
+  },
+  violinString: {
+    height: "4px",
+    background: "#f8fafc",
+    borderRadius: "999px",
+    boxShadow: "0 0 8px rgba(255,255,255,0.5)",
+    transition: "all 0.2s ease",
+  },
+  activeString: {
+    height: "7px",
+    background: "#facc15",
+    boxShadow: "0 0 18px rgba(250,204,21,0.9)",
+    transform: "scaleX(1.03)",
+  },
+  disabledString: {
+    opacity: 0.35,
+  },
+  stringLabel: {
+    color: "white",
+    fontWeight: "bold",
+    fontSize: "14px",
+    textAlign: "center",
+  },
   panel: {
     background: "white",
     padding: "25px",
     borderRadius: "24px",
     boxShadow: "0 15px 35px rgba(0,0,0,0.12)",
   },
-  blocks: {
-    display: "grid",
-    gap: "10px",
-    marginBottom: "18px",
+  programPanel: {
+    background: "white",
+    padding: "25px",
+    borderRadius: "24px",
+    boxShadow: "0 15px 35px rgba(0,0,0,0.12)",
   },
-  blockBtn: {
+  smallHelp: {
+    color: "#6b7280",
+    marginTop: "-8px",
+  },
+  paletteList: {
+    display: "grid",
+    gap: "12px",
+    marginBottom: "20px",
+  },
+  dragBlock: {
+    width: "100%",
     background: "#2563eb",
     color: "white",
     border: "none",
     padding: "13px",
     borderRadius: "14px",
-    cursor: "pointer",
+    cursor: "grab",
     fontWeight: "bold",
+    textAlign: "left",
+    boxShadow: "0 5px 0 #1d4ed8",
+    touchAction: "none",
   },
-  activeBlockBtn: {
-    background: "#facc15",
-    color: "#111827",
-    transform: "scale(1.04)",
+  restDragBlock: {
+    background: "#64748b",
+    boxShadow: "0 5px 0 #334155",
   },
-  repeatBox: {
-    background: "#fff7ed",
-    border: "1px solid #fed7aa",
-    padding: "15px",
-    borderRadius: "16px",
-    marginBottom: "22px",
+  repeatDragBlock: {
+    background: "#f97316",
+    boxShadow: "0 5px 0 #c2410c",
+  },
+  functionDragBlock: {
+    background: "#7c3aed",
+    boxShadow: "0 5px 0 #5b21b6",
   },
   functionBox: {
     background: "#eef2ff",
     border: "1px solid #c7d2fe",
     padding: "15px",
     borderRadius: "16px",
-    marginBottom: "22px",
+    marginTop: "20px",
+  },
+  functionButtons: {
+    display: "grid",
+    gap: "8px",
+    marginBottom: "12px",
   },
   functionBtn: {
     background: "#7c3aed",
     color: "white",
     border: "none",
-    padding: "11px",
+    padding: "10px",
     borderRadius: "12px",
     cursor: "pointer",
     fontWeight: "bold",
@@ -649,65 +1245,133 @@ const styles = {
     gap: "8px",
     marginBottom: "12px",
   },
-  hint: {
-    color: "#4b5563",
-    fontSize: "14px",
+  functionNote: {
+    background: "#dbeafe",
+    color: "#1e40af",
+    padding: "8px 10px",
+    borderRadius: "999px",
+    fontWeight: "bold",
   },
-  input: {
+  clearFunctionBtn: {
     width: "100%",
-    padding: "10px",
-    marginBottom: "10px",
-    borderRadius: "10px",
-    border: "1px solid #fdba74",
-  },
-  repeatBtn: {
-    width: "100%",
-    background: "#f97316",
+    background: "#6b7280",
     color: "white",
     border: "none",
-    padding: "12px",
+    padding: "10px",
     borderRadius: "12px",
     cursor: "pointer",
     fontWeight: "bold",
   },
-  programBox: {
-    minHeight: "140px",
-    background: "#f9fafb",
+  programColumns: {
+    display: "grid",
+    gap: "16px",
+  },
+  programColumn: {
+    background: "#f8fafc",
     border: "1px solid #e5e7eb",
-    borderRadius: "16px",
-    padding: "15px",
-    marginBottom: "20px",
+    borderRadius: "18px",
+    padding: "14px",
+  },
+  programColumnHeader: {
     display: "flex",
-    flexWrap: "wrap",
+    justifyContent: "space-between",
+    alignItems: "center",
     gap: "10px",
   },
-  emptyText: {
-    color: "#6b7280",
+  smallClearBtn: {
+    background: "#ef4444",
+    color: "white",
+    border: "none",
+    padding: "7px 10px",
+    borderRadius: "10px",
+    cursor: "pointer",
+    fontWeight: "bold",
   },
-  programNote: {
+  dropZone: {
+    minHeight: "430px",
+    background: "#f9fafb",
+    border: "2px dashed #cbd5e1",
+    borderRadius: "16px",
+    padding: "16px",
+    marginBottom: "20px",
+  },
+  dropZoneActive: {
+    background: "#dbeafe",
+    borderColor: "#2563eb",
+  },
+  emptyProgram: {
+    color: "#6b7280",
+    textAlign: "center",
+    fontWeight: "bold",
+  },
+  programBlock: {
     background: "#dbeafe",
     color: "#1e40af",
     padding: "10px 12px",
-    borderRadius: "999px",
+    borderRadius: "12px",
+    marginBottom: "10px",
     fontWeight: "bold",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "10px",
   },
-  repeatNote: {
-    background: "#ffedd5",
-    color: "#9a3412",
+  noteSelect: {
+    padding: "6px 10px",
+    borderRadius: "8px",
+    border: "1px solid #2563eb",
+    fontWeight: "bold",
+    background: "white",
+    color: "#1e40af",
+  },
+  restProgramBlock: {
+    background: "#e2e8f0",
+    color: "#334155",
     padding: "10px 12px",
-    borderRadius: "999px",
+    borderRadius: "12px",
+    marginBottom: "10px",
     fontWeight: "bold",
   },
-  functionCall: {
+  functionProgramBlock: {
     background: "#ede9fe",
     color: "#5b21b6",
     padding: "10px 12px",
-    borderRadius: "999px",
+    borderRadius: "12px",
+    marginBottom: "10px",
     fontWeight: "bold",
+  },
+  programRepeatBlock: {
+    background: "#fff7ed",
+    borderLeft: "7px solid #f97316",
+    borderRadius: "14px",
+    padding: "12px",
+    marginBottom: "12px",
+  },
+  repeatHeader: {
+    color: "#9a3412",
+    fontWeight: "bold",
+    marginBottom: "10px",
+  },
+  repeatInputInline: {
+    width: "60px",
+    padding: "4px",
+    borderRadius: "6px",
+    border: "1px solid #f97316",
+    fontWeight: "bold",
+    textAlign: "center",
+  },
+  repeatDropZone: {
+    minHeight: "70px",
+    background: "white",
+    border: "2px dashed #fdba74",
+    borderRadius: "12px",
+    padding: "12px",
+    marginLeft: "14px",
   },
   actions: {
     display: "flex",
     gap: "10px",
+    marginTop: "18px",
     marginBottom: "18px",
   },
   runBtn: {
@@ -739,5 +1403,72 @@ const styles = {
   backLink: {
     color: "#2563eb",
     fontWeight: "bold",
+  },
+  dragPreview: {
+    position: "fixed",
+    left: "20px",
+    bottom: "20px",
+    background: "#111827",
+    color: "white",
+    padding: "12px 16px",
+    borderRadius: "12px",
+    fontWeight: "bold",
+    pointerEvents: "none",
+    zIndex: 9999,
+  },
+  unlockOverlay: {
+    position: "fixed",
+    inset: 0,
+    background: "rgba(15, 23, 42, 0.72)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 99999,
+    overflow: "hidden",
+  },
+  unlockCard: {
+    position: "relative",
+    overflow: "hidden",
+    background: "linear-gradient(135deg, #7c3aed, #2563eb, #0ea5e9)",
+    color: "white",
+    padding: "44px",
+    borderRadius: "32px",
+    textAlign: "center",
+    boxShadow: "0 30px 80px rgba(0,0,0,0.45)",
+    animation: "unlockPop 0.75s ease",
+    minWidth: "360px",
+  },
+  shineEffect: {
+    position: "absolute",
+    top: 0,
+    left: "-120%",
+    width: "80%",
+    height: "100%",
+    background:
+      "linear-gradient(120deg, transparent, rgba(255,255,255,0.45), transparent)",
+    animation: "shine 1.4s ease 0.4s",
+  },
+  unlockIcon: {
+    fontSize: "82px",
+    marginBottom: "10px",
+  },
+  unlockTitle: {
+    fontSize: "38px",
+    margin: "8px 0",
+  },
+  unlockText: {
+    fontSize: "18px",
+    opacity: 0.95,
+  },
+  confettiBox: {
+    position: "absolute",
+    inset: 0,
+    pointerEvents: "none",
+  },
+  confetti: {
+    position: "absolute",
+    top: "-40px",
+    fontSize: "32px",
+    animation: "confettiFall 2.6s ease-in forwards",
   },
 };
