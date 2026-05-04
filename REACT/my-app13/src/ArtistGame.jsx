@@ -1,50 +1,218 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
 import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
+const DEV_UNLOCK_ALL = false;
+const CANVAS_SIZE = 700;
+const STEP = 50;
+const STORAGE_KEY = "artistUnlockedLevel";
+
+const LEVELS = [
+  {
+    id: 1,
+    title: "Level 1 - First Line",
+    goal: "Draw one red horizontal line.",
+    start: { x: 300, y: 350, angle: 0 },
+    maxExpanded: 3,
+    allowed: ["moveForward", "penDown", "penColor"],
+    target: [{ x1: 300, y1: 350, x2: 350, y2: 350, color: "#ef4444" }],
+  },
+  {
+    id: 2,
+    title: "Level 2 - Corner",
+    goal: "Draw a blue L shape.",
+    start: { x: 300, y: 350, angle: 0 },
+    maxExpanded: 5,
+    allowed: ["moveForward", "turnRight", "penDown", "penColor"],
+    target: [
+      { x1: 300, y1: 350, x2: 350, y2: 350, color: "#2563eb" },
+      { x1: 350, y1: 350, x2: 350, y2: 400, color: "#2563eb" },
+    ],
+  },
+  {
+    id: 3,
+    title: "Level 3 - Square",
+    goal: "Draw a green square. Repeat will help here.",
+    start: { x: 250, y: 250, angle: 0 },
+    maxExpanded: 10,
+    allowed: ["moveForward", "turnRight", "penDown", "penColor", "repeat"],
+    target: [
+      { x1: 250, y1: 250, x2: 300, y2: 250, color: "#16a34a" },
+      { x1: 300, y1: 250, x2: 300, y2: 300, color: "#16a34a" },
+      { x1: 300, y1: 300, x2: 250, y2: 300, color: "#16a34a" },
+      { x1: 250, y1: 300, x2: 250, y2: 250, color: "#16a34a" },
+    ],
+  },
+  {
+    id: 4,
+    title: "Level 4 - Rectangle",
+    goal: "Draw an orange rectangle.",
+    start: { x: 250, y: 250, angle: 0 },
+    maxExpanded: 12,
+    allowed: ["moveForward", "turnRight", "penDown", "penColor", "repeat"],
+    target: [
+      { x1: 250, y1: 250, x2: 300, y2: 250, color: "#f59e0b" },
+      { x1: 300, y1: 250, x2: 350, y2: 250, color: "#f59e0b" },
+      { x1: 350, y1: 250, x2: 350, y2: 300, color: "#f59e0b" },
+      { x1: 350, y1: 300, x2: 300, y2: 300, color: "#f59e0b" },
+      { x1: 300, y1: 300, x2: 250, y2: 300, color: "#f59e0b" },
+      { x1: 250, y1: 300, x2: 250, y2: 250, color: "#f59e0b" },
+    ],
+  },
+  {
+    id: 5,
+    title: "Level 5 - Stairs",
+    goal: "Draw purple stairs going down and right.",
+    start: { x: 250, y: 250, angle: 0 },
+    maxExpanded: 14,
+    allowed: ["moveForward", "turnLeft", "turnRight", "penDown", "penColor", "repeat"],
+    target: [
+      { x1: 250, y1: 250, x2: 300, y2: 250, color: "#7c3aed" },
+      { x1: 300, y1: 250, x2: 300, y2: 300, color: "#7c3aed" },
+      { x1: 300, y1: 300, x2: 350, y2: 300, color: "#7c3aed" },
+      { x1: 350, y1: 300, x2: 350, y2: 350, color: "#7c3aed" },
+      { x1: 350, y1: 350, x2: 400, y2: 350, color: "#7c3aed" },
+      { x1: 400, y1: 350, x2: 400, y2: 400, color: "#7c3aed" },
+    ],
+  },
+  {
+    id: 6,
+    title: "Level 6 - Two Colors",
+    goal: "Draw a red line, lift the pen, then draw a blue line below it.",
+    start: { x: 250, y: 250, angle: 0 },
+    maxExpanded: 12,
+    allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor"],
+    target: [
+      { x1: 250, y1: 250, x2: 300, y2: 250, color: "#ef4444" },
+      { x1: 300, y1: 300, x2: 350, y2: 300, color: "#2563eb" },
+    ],
+  },
+  {
+    id: 7,
+    title: "Level 7 - Flag",
+    goal: "Draw a black pole and a pink flag.",
+    start: { x: 250, y: 400, angle: -90 },
+    maxExpanded: 18,
+    allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
+    target: [
+      { x1: 250, y1: 400, x2: 250, y2: 350, color: "#111827" },
+      { x1: 250, y1: 350, x2: 250, y2: 300, color: "#111827" },
+      { x1: 250, y1: 300, x2: 300, y2: 300, color: "#ec4899" },
+      { x1: 300, y1: 300, x2: 300, y2: 350, color: "#ec4899" },
+      { x1: 300, y1: 350, x2: 250, y2: 350, color: "#ec4899" },
+    ],
+  },
+  {
+    id: 8,
+    title: "Level 8 - House",
+    goal: "Draw a small pixel house with a square base and a blocky roof.",
+    start: { x: 250, y: 350, angle: 0 },
+    maxExpanded: 24,
+    allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
+    target: [
+      { x1: 250, y1: 350, x2: 300, y2: 350, color: "#2563eb" },
+      { x1: 300, y1: 350, x2: 300, y2: 300, color: "#2563eb" },
+      { x1: 300, y1: 300, x2: 250, y2: 300, color: "#2563eb" },
+      { x1: 250, y1: 300, x2: 250, y2: 350, color: "#2563eb" },
+      { x1: 250, y1: 300, x2: 250, y2: 250, color: "#ef4444" },
+      { x1: 250, y1: 250, x2: 300, y2: 250, color: "#ef4444" },
+      { x1: 300, y1: 250, x2: 300, y2: 300, color: "#ef4444" },
+    ],
+  },
+  {
+    id: 9,
+    title: "Level 9 - Spiral",
+    goal: "Draw a black spiral. The longer sides make it harder.",
+    start: { x: 300, y: 300, angle: 0 },
+    maxExpanded: 22,
+    allowed: ["moveForward", "turnRight", "penDown", "penColor", "repeat"],
+    target: [
+      { x1: 300, y1: 300, x2: 350, y2: 300, color: "#111827" },
+      { x1: 350, y1: 300, x2: 350, y2: 350, color: "#111827" },
+      { x1: 350, y1: 350, x2: 300, y2: 350, color: "#111827" },
+      { x1: 300, y1: 350, x2: 250, y2: 350, color: "#111827" },
+      { x1: 250, y1: 350, x2: 250, y2: 300, color: "#111827" },
+      { x1: 250, y1: 300, x2: 250, y2: 250, color: "#111827" },
+      { x1: 250, y1: 250, x2: 300, y2: 250, color: "#111827" },
+      { x1: 300, y1: 250, x2: 350, y2: 250, color: "#111827" },
+      { x1: 350, y1: 250, x2: 400, y2: 250, color: "#111827" },
+    ],
+  },
+  {
+    id: 10,
+    title: "Level 10 - Pixel Art Crown",
+    goal: "Final challenge: draw a multicolor pixel crown outline.",
+    start: { x: 200, y: 400, angle: 0 },
+    maxExpanded: 34,
+    allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
+    target: [
+      { x1: 200, y1: 400, x2: 250, y2: 400, color: "#f59e0b" },
+      { x1: 250, y1: 400, x2: 250, y2: 350, color: "#f59e0b" },
+      { x1: 250, y1: 350, x2: 300, y2: 350, color: "#f59e0b" },
+      { x1: 300, y1: 350, x2: 300, y2: 300, color: "#f59e0b" },
+      { x1: 300, y1: 300, x2: 350, y2: 300, color: "#f59e0b" },
+      { x1: 350, y1: 300, x2: 350, y2: 350, color: "#f59e0b" },
+      { x1: 350, y1: 350, x2: 400, y2: 350, color: "#f59e0b" },
+      { x1: 400, y1: 400, x2: 450, y2: 400, color: "#f59e0b" },
+      { x1: 250, y1: 350, x2: 250, y2: 300, color: "#ec4899" },
+      { x1: 350, y1: 350, x2: 350, y2: 300, color: "#2563eb" },
+      { x1: 450, y1: 400, x2: 450, y2: 350, color: "#16a34a" },
+    ],
+  },
+];
+
+const BASE_BLOCKS = [
+  { type: "moveForward", label: "Move Forward 50", symbol: "⬆️" },
+  { type: "turnLeft", label: "Turn Left 90°", symbol: "↩️" },
+  { type: "turnRight", label: "Turn Right 90°", symbol: "↪️" },
+  { type: "penUp", label: "Pen Up", symbol: "✋" },
+  { type: "penDown", label: "Pen Down", symbol: "✏️" },
+  { type: "penColor", label: "Pen Color", symbol: "🎨", color: "#ef4444" },
+  { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
+];
 
 export default function ArtistGame() {
   const canvasRef = useRef(null);
+  const previewRef = useRef(null);
 
-  const CANVAS_SIZE = 700;
-  const STEP = 50;
+  const taskId = new URLSearchParams(window.location.search).get("taskId");
 
+  const [currentLevelIndex, setCurrentLevelIndex] = useState(0);
+  const [unlockedLevel, setUnlockedLevel] = useState(() => {
+    const saved = Number(localStorage.getItem(STORAGE_KEY));
+    return saved >= 1 ? saved : 1;
+  });
   const [program, setProgram] = useState([]);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [activeDrag, setActiveDrag] = useState(null);
 
-  const taskId = new URLSearchParams(window.location.search).get("taskId");
+  const currentLevel = LEVELS[currentLevelIndex];
 
-  const paletteBlocks = [
-    { type: "moveForward", label: "Move Forward 50", symbol: "⬆️" },
-    { type: "turnLeft", label: "Turn Left 90°", symbol: "↩️" },
-    { type: "turnRight", label: "Turn Right 90°", symbol: "↪️" },
-    { type: "penUp", label: "Pen Up", symbol: "✋" },
-    { type: "penDown", label: "Pen Down", symbol: "✏️" },
-    { type: "penRed", label: "Pen Red", symbol: "🔴" },
-    { type: "penBlue", label: "Pen Blue", symbol: "🔵" },
-    { type: "penGreen", label: "Pen Green", symbol: "🟢" },
-    { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
-  ];
+  const paletteBlocks = useMemo(() => {
+    return BASE_BLOCKS.filter((block) => currentLevel.allowed.includes(block.type));
+  }, [currentLevel]);
+
+  useEffect(() => {
+    clearDrawingOnly();
+    drawTargetPreview();
+    setProgram([]);
+    setMessage(`🎯 ${currentLevel.goal}`);
+  }, [currentLevelIndex]);
 
   const makeBlock = (block) => ({
     ...block,
     id: crypto.randomUUID(),
+    color: block.type === "penColor" ? block.color || "#ef4444" : undefined,
     body: block.type === "repeat" ? [] : undefined,
   });
 
   const addBlockToContainer = (blocks, containerId, newBlock) => {
-    if (containerId === "program-root") {
-      return [...blocks, newBlock];
-    }
+    if (containerId === "program-root") return [...blocks, newBlock];
 
     return blocks.map((block) => {
       if (block.id === containerId && block.type === "repeat") {
-        return {
-          ...block,
-          body: [...block.body, newBlock],
-        };
+        return { ...block, body: [...block.body, newBlock] };
       }
 
       if (block.type === "repeat") {
@@ -61,21 +229,38 @@ export default function ArtistGame() {
   const updateRepeatTimes = (blocks, blockId, value) => {
     return blocks.map((block) => {
       if (block.id === blockId) {
-        return {
-          ...block,
-          times: Math.max(Number(value), 1),
-        };
+        return { ...block, times: Math.max(Number(value), 1) };
       }
 
       if (block.type === "repeat") {
-        return {
-          ...block,
-          body: updateRepeatTimes(block.body, blockId, value),
-        };
+        return { ...block, body: updateRepeatTimes(block.body, blockId, value) };
       }
 
       return block;
     });
+  };
+
+  const updatePenColor = (blocks, blockId, color) => {
+    return blocks.map((block) => {
+      if (block.id === blockId) return { ...block, color };
+
+      if (block.type === "repeat") {
+        return { ...block, body: updatePenColor(block.body, blockId, color) };
+      }
+
+      return block;
+    });
+  };
+
+  const removeBlock = (blocks, blockId) => {
+    return blocks
+      .filter((block) => block.id !== blockId)
+      .map((block) => {
+        if (block.type === "repeat") {
+          return { ...block, body: removeBlock(block.body, blockId) };
+        }
+        return block;
+      });
   };
 
   const handleDragStart = (event) => {
@@ -84,31 +269,71 @@ export default function ArtistGame() {
 
   const handleDragEnd = (event) => {
     const { active, over } = event;
-
     setActiveDrag(null);
-
     if (!over) return;
 
     const draggedBlock = active.data.current;
-    const containerId = over.id;
-
     if (!draggedBlock) return;
 
-    const newBlock = makeBlock(draggedBlock);
-
-    setProgram((prev) => addBlockToContainer(prev, containerId, newBlock));
+    setProgram((prev) => addBlockToContainer(prev, over.id, makeBlock(draggedBlock)));
     setMessage("");
+  };
+
+  const clearDrawingOnly = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawStartPoint(ctx);
   };
 
   const clearCanvas = () => {
     if (running) return;
-
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    clearDrawingOnly();
     setProgram([]);
-    setMessage("");
+    setMessage(`🎯 ${currentLevel.goal}`);
+  };
+
+  const drawStartPoint = (ctx) => {
+    const { x, y, angle } = currentLevel.start;
+    drawCharacter(ctx, x, y, angle, 0.75);
+  };
+
+  const drawTargetPreview = () => {
+    const canvas = previewRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawGrid(ctx, canvas.width, 50);
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+
+    currentLevel.target.forEach((segment) => {
+      ctx.strokeStyle = segment.color;
+      ctx.beginPath();
+      ctx.moveTo(segment.x1, segment.y1);
+      ctx.lineTo(segment.x2, segment.y2);
+      ctx.stroke();
+    });
+
+    drawCharacter(ctx, currentLevel.start.x, currentLevel.start.y, currentLevel.start.angle, 0.65);
+  };
+
+  const drawGrid = (ctx, size, step) => {
+    ctx.save();
+    ctx.strokeStyle = "#e5e7eb";
+    ctx.lineWidth = 1;
+    for (let p = 0; p <= size; p += step) {
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+    ctx.restore();
   };
 
   const expandProgram = () => {
@@ -116,12 +341,9 @@ export default function ArtistGame() {
 
     const expandBlock = (block) => {
       if (block.type === "repeat") {
-        for (let i = 0; i < block.times; i++) {
-          block.body.forEach(expandBlock);
-        }
+        for (let i = 0; i < block.times; i++) block.body.forEach(expandBlock);
         return;
       }
-
       expanded.push(block);
     };
 
@@ -140,46 +362,36 @@ export default function ArtistGame() {
 
     const canvas = canvasRef.current;
     const ctx = canvas.getContext("2d");
-
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    let x = CANVAS_SIZE / 2;
-    let y = CANVAS_SIZE / 2;
-    let angle = 0;
-    let currentColor = "#ff0000";
+    let x = currentLevel.start.x;
+    let y = currentLevel.start.y;
+    let angle = currentLevel.start.angle;
+    let currentColor = "#ef4444";
     let penIsDown = false;
+    const drawnSegments = [];
 
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 5;
     ctx.lineCap = "round";
 
     const expandedProgram = expandProgram();
 
     for (let i = 0; i < expandedProgram.length; i++) {
       const cmd = expandedProgram[i];
+      await wait(280);
 
-      await wait(350);
-
-      if (cmd.type === "penRed") currentColor = "#ff0000";
-      if (cmd.type === "penBlue") currentColor = "#2563eb";
-      if (cmd.type === "penGreen") currentColor = "#16a34a";
-
+      if (cmd.type === "penColor") currentColor = cmd.color || "#ef4444";
       if (cmd.type === "penUp") penIsDown = false;
       if (cmd.type === "penDown") penIsDown = true;
-
       if (cmd.type === "turnLeft") angle -= 90;
       if (cmd.type === "turnRight") angle += 90;
 
       if (cmd.type === "moveForward") {
         const radians = (angle * Math.PI) / 180;
-        const newX = x + Math.cos(radians) * STEP;
-        const newY = y + Math.sin(radians) * STEP;
+        const newX = roundGrid(x + Math.cos(radians) * STEP);
+        const newY = roundGrid(y + Math.sin(radians) * STEP);
 
-        if (
-          newX < 0 ||
-          newX > CANVAS_SIZE ||
-          newY < 0 ||
-          newY > CANVAS_SIZE
-        ) {
+        if (newX < 0 || newX > CANVAS_SIZE || newY < 0 || newY > CANVAS_SIZE) {
           setMessage("❌ You cannot move outside the canvas!");
           await saveProgress("failed", 0, expandedProgram.length);
           setRunning(false);
@@ -192,6 +404,7 @@ export default function ArtistGame() {
           ctx.moveTo(x, y);
           ctx.lineTo(newX, newY);
           ctx.stroke();
+          drawnSegments.push({ x1: x, y1: y, x2: newX, y2: newY, color: currentColor });
         }
 
         x = newX;
@@ -199,35 +412,29 @@ export default function ArtistGame() {
       }
     }
 
-    drawCharacter(ctx, x, y, angle);
+    drawCharacter(ctx, x, y, angle, 1);
 
-    const score = calculateScore();
-    setMessage(`🎨 Drawing completed! Score: ${score}`);
-    await saveProgress("completed", score, expandedProgram.length);
+    const levelSolved = compareSegments(drawnSegments, currentLevel.target);
+    const score = calculateScore(expandedProgram.length, levelSolved);
+
+    if (levelSolved) {
+      const nextUnlocked = Math.max(unlockedLevel, currentLevel.id + 1);
+      setUnlockedLevel(Math.min(nextUnlocked, LEVELS.length));
+      localStorage.setItem(STORAGE_KEY, String(Math.min(nextUnlocked, LEVELS.length)));
+      setMessage(`✅ Perfect! Level ${currentLevel.id} completed. Score: ${score}`);
+      await saveProgress("completed", score, expandedProgram.length);
+    } else {
+      setMessage(`❌ Not quite. Compare your drawing with the preview. Score: ${score}`);
+      await saveProgress("failed", score, expandedProgram.length);
+    }
 
     setRunning(false);
   };
 
-  const drawCharacter = (ctx, x, y, angle) => {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate((angle * Math.PI) / 180);
-
-    ctx.fillStyle = "#111827";
-    ctx.beginPath();
-    ctx.moveTo(16, 0);
-    ctx.lineTo(-12, -10);
-    ctx.lineTo(-12, 10);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.restore();
-  };
-
-  const calculateScore = () => {
-    const optimalBlocks = 6;
-    const penalty = Math.max(program.length - optimalBlocks, 0) * 10;
-    return Math.max(100 - penalty, 10);
+  const calculateScore = (expandedCommandsUsed, solved) => {
+    if (!solved) return 20;
+    const penalty = Math.max(expandedCommandsUsed - currentLevel.maxExpanded, 0) * 5;
+    return Math.max(100 - penalty, 50);
   };
 
   const saveProgress = async (status, score, expandedCommandsUsed) => {
@@ -245,7 +452,7 @@ export default function ArtistGame() {
       classId: taskSnap.exists() ? taskSnap.data().classId : "",
       className: taskSnap.exists() ? taskSnap.data().className : "",
       activityType: "artist",
-      level: "Artist",
+      level: currentLevel.id,
       status,
       score,
       commandsUsed: program.length,
@@ -254,27 +461,79 @@ export default function ArtistGame() {
     });
   };
 
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const goToLevel = (index) => {
+    if (running) return;
+    if (!DEV_UNLOCK_ALL && LEVELS[index].id > unlockedLevel) {
+  setMessage("🔒 Complete the previous levels first.");
+  return;
+}
+    setCurrentLevelIndex(index);
+  };
+
+  const nextLevel = () => {
+    if (currentLevel.id < LEVELS.length && currentLevel.id < unlockedLevel) {
+      setCurrentLevelIndex((prev) => prev + 1);
+    }
+  };
 
   return (
     <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div style={styles.page}>
         <div style={styles.header}>
           <h1>Artist Game 🎨</h1>
-          <p>
-            Drag blocks into the program area. Use Pen Down to start drawing.
-            Repeat blocks can contain other blocks.
-          </p>
+          <p>Drag blocks into the program. Use Pen Color as one block and choose any color.</p>
+        </div>
+
+        <div style={styles.levelBar}>
+          {LEVELS.map((level, index) => {
+            const locked = level.id > unlockedLevel;
+            const active = index === currentLevelIndex;
+            return (
+              <button
+                key={level.id}
+                onClick={() => goToLevel(index)}
+                style={{
+                  ...styles.levelBtn,
+                  ...(active ? styles.levelBtnActive : {}),
+                  ...(locked ? styles.levelBtnLocked : {}),
+                }}
+              >
+                {locked ? "🔒" : "⭐"} {level.id}
+              </button>
+            );
+          })}
         </div>
 
         <div style={styles.layout}>
           <div style={styles.canvasCard}>
-            <canvas
-              ref={canvasRef}
-              width={CANVAS_SIZE}
-              height={CANVAS_SIZE}
-              style={styles.canvas}
-            />
+            <div style={styles.canvasHeader}>
+              <div>
+                <h2>{currentLevel.title}</h2>
+                <p style={styles.goal}>{currentLevel.goal}</p>
+              </div>
+              <button
+                style={{
+                  ...styles.nextBtn,
+                  opacity: currentLevel.id < unlockedLevel && currentLevel.id < LEVELS.length ? 1 : 0.45,
+                }}
+                onClick={nextLevel}
+                disabled={!(currentLevel.id < unlockedLevel && currentLevel.id < LEVELS.length)}
+              >
+                Next ▶
+              </button>
+            </div>
+
+            <div style={styles.canvasWrap}>
+              <div>
+                <h3>Your Drawing</h3>
+                <canvas ref={canvasRef} width={CANVAS_SIZE} height={CANVAS_SIZE} style={styles.canvas} />
+              </div>
+
+              <div>
+                <h3>Target Preview</h3>
+                <canvas ref={previewRef} width={CANVAS_SIZE} height={CANVAS_SIZE} style={styles.previewCanvas} />
+              </div>
+            </div>
 
             <p style={styles.message}>{message}</p>
           </div>
@@ -282,21 +541,15 @@ export default function ArtistGame() {
           <div style={styles.panel}>
             <h2>Block Palette</h2>
             <p style={styles.smallHelp}>Drag blocks into your program.</p>
-
             <div style={styles.paletteList}>
               {paletteBlocks.map((block, index) => (
-                <DraggablePaletteBlock
-                  key={`${block.label}-${index}`}
-                  id={`palette-${block.label}-${index}`}
-                  block={block}
-                />
+                <DraggablePaletteBlock key={`${block.label}-${index}`} id={`palette-${block.label}-${index}`} block={block} />
               ))}
             </div>
           </div>
 
           <div style={styles.panel}>
             <h2>My Program</h2>
-
             <DroppableArea id="program-root">
               {program.length === 0 ? (
                 <p style={styles.emptyProgram}>Drop blocks here.</p>
@@ -307,95 +560,62 @@ export default function ArtistGame() {
                     block={block}
                     setProgram={setProgram}
                     updateRepeatTimes={updateRepeatTimes}
+                    updatePenColor={updatePenColor}
+                    removeBlock={removeBlock}
                   />
                 ))
               )}
             </DroppableArea>
 
             <div style={styles.actions}>
-              <button style={styles.runBtn} onClick={runProgram}>
-                ▶ Run
-              </button>
-
-              <button style={styles.clearBtn} onClick={clearCanvas}>
-                🗑 Clear
-              </button>
+              <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
+              <button style={styles.clearBtn} onClick={clearCanvas} disabled={running}>🗑 Clear</button>
             </div>
 
-            <a style={styles.backLink} href="/student-tasks">
-              Back to Activities
-            </a>
+            <a style={styles.backLink} href="/student-tasks">Back to Activities</a>
           </div>
         </div>
       </div>
 
-      {activeDrag && (
-        <div style={styles.dragPreview}>
-          {activeDrag.symbol} {activeDrag.label}
-        </div>
-      )}
+      {activeDrag && <div style={styles.dragPreview}>{activeDrag.symbol} {activeDrag.label}</div>}
     </DndContext>
   );
 }
 
 function DraggablePaletteBlock({ id, block }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } =
-    useDraggable({
-      id,
-      data: block,
-    });
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id, data: block });
 
   const style = {
     ...styles.dragBlock,
     ...(block.type === "repeat" ? styles.repeatDragBlock : {}),
-    ...(block.type.includes("pen") ? styles.penDragBlock : {}),
-    transform: transform
-      ? `translate3d(${transform.x}px, ${transform.y}px, 0)`
-      : undefined,
+    ...(["penUp", "penDown", "penColor"].includes(block.type) ? styles.penDragBlock : {}),
+    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
     opacity: isDragging ? 0.4 : 1,
   };
 
-  return (
-    <button ref={setNodeRef} style={style} {...listeners} {...attributes}>
-      {block.symbol} {block.label}
-    </button>
-  );
+  return <button ref={setNodeRef} style={style} {...listeners} {...attributes}>{block.symbol} {block.label}</button>;
 }
 
 function DroppableArea({ id, children }) {
   const { setNodeRef, isOver } = useDroppable({ id });
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={{
-        ...styles.dropZone,
-        ...(isOver ? styles.dropZoneActive : {}),
-      }}
-    >
-      {children}
-    </div>
-  );
+  return <div ref={setNodeRef} style={{ ...styles.dropZone, ...(isOver ? styles.dropZoneActive : {}) }}>{children}</div>;
 }
 
-function ProgramBlock({ block, setProgram, updateRepeatTimes }) {
+function ProgramBlock({ block, setProgram, updateRepeatTimes, updatePenColor, removeBlock }) {
   if (block.type === "repeat") {
     return (
       <div style={styles.programRepeatBlock}>
         <div style={styles.repeatHeader}>
-          🔁 Repeat{" "}
+          <span>🔁 Repeat </span>
           <input
             type="number"
             min="1"
             value={block.times}
-            onChange={(e) =>
-              setProgram((prev) =>
-                updateRepeatTimes(prev, block.id, e.target.value)
-              )
-            }
+            onChange={(e) => setProgram((prev) => updateRepeatTimes(prev, block.id, e.target.value))}
             style={styles.repeatInputInline}
-          />{" "}
-          times
+          />
+          <span> times</span>
+          <button style={styles.removeBtn} onClick={() => setProgram((prev) => removeBlock(prev, block.id))}>✕</button>
         </div>
 
         <RepeatDropZone id={block.id}>
@@ -408,6 +628,8 @@ function ProgramBlock({ block, setProgram, updateRepeatTimes }) {
                 block={inner}
                 setProgram={setProgram}
                 updateRepeatTimes={updateRepeatTimes}
+                updatePenColor={updatePenColor}
+                removeBlock={removeBlock}
               />
             ))
           )}
@@ -416,203 +638,110 @@ function ProgramBlock({ block, setProgram, updateRepeatTimes }) {
     );
   }
 
+  if (block.type === "penColor") {
+    return (
+      <div style={{ ...styles.programBlock, ...styles.penProgramBlock }}>
+        <div style={styles.programBlockRow}>
+          <span>🎨 Pen Color</span>
+          <input
+            type="color"
+            value={block.color || "#ef4444"}
+            onChange={(e) => setProgram((prev) => updatePenColor(prev, block.id, e.target.value))}
+            style={styles.colorInput}
+          />
+          <button style={styles.removeBtn} onClick={() => setProgram((prev) => removeBlock(prev, block.id))}>✕</button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div
-      style={{
-        ...styles.programBlock,
-        ...(block.type.includes("pen") ? styles.penProgramBlock : {}),
-      }}
-    >
-      {block.symbol} {block.label}
+    <div style={{ ...styles.programBlock, ...(["penUp", "penDown"].includes(block.type) ? styles.penProgramBlock : {}) }}>
+      <div style={styles.programBlockRow}>
+        <span>{block.symbol} {block.label}</span>
+        <button style={styles.removeBtn} onClick={() => setProgram((prev) => removeBlock(prev, block.id))}>✕</button>
+      </div>
     </div>
   );
 }
 
 function RepeatDropZone({ id, children }) {
   const { setNodeRef, isOver } = useDroppable({ id });
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={{
-        ...styles.repeatDropZone,
-        ...(isOver ? styles.dropZoneActive : {}),
-      }}
-    >
-      {children}
-    </div>
-  );
+  return <div ref={setNodeRef} style={{ ...styles.repeatDropZone, ...(isOver ? styles.dropZoneActive : {}) }}>{children}</div>;
 }
 
+function drawCharacter(ctx, x, y, angle, scale = 1) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate((angle * Math.PI) / 180);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#111827";
+  ctx.beginPath();
+  ctx.moveTo(16, 0);
+  ctx.lineTo(-12, -10);
+  ctx.lineTo(-12, 10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function roundGrid(value) {
+  return Math.round(value / STEP) * STEP;
+}
+
+function segmentKey(segment) {
+  const a = `${roundGrid(segment.x1)},${roundGrid(segment.y1)}`;
+  const b = `${roundGrid(segment.x2)},${roundGrid(segment.y2)}`;
+  const [start, end] = [a, b].sort();
+  return `${start}-${end}-${(segment.color || "").toLowerCase()}`;
+}
+
+function compareSegments(drawn, target) {
+  if (drawn.length !== target.length) return false;
+  const drawnKeys = drawn.map(segmentKey).sort();
+  const targetKeys = target.map(segmentKey).sort();
+  return drawnKeys.every((key, index) => key === targetKeys[index]);
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const styles = {
-  page: {
-    minHeight: "100vh",
-    background: "#f3f6fb",
-    color: "#1f2937",
-    padding: "30px",
-    fontFamily: "Arial, sans-serif",
-  },
-  header: {
-    textAlign: "center",
-    marginBottom: "25px",
-  },
-  layout: {
-    display: "grid",
-    gridTemplateColumns: "1fr 320px 420px",
-    gap: "24px",
-    alignItems: "flex-start",
-  },
-  canvasCard: {
-    background: "white",
-    padding: "25px",
-    borderRadius: "18px",
-    boxShadow: "0 8px 22px rgba(0,0,0,0.08)",
-    textAlign: "center",
-    overflowX: "auto",
-  },
-  canvas: {
-    background: "#ffffff",
-    border: "2px solid #d1d5db",
-    borderRadius: "14px",
-    maxWidth: "100%",
-  },
-  panel: {
-    background: "white",
-    padding: "25px",
-    borderRadius: "18px",
-    boxShadow: "0 8px 22px rgba(0,0,0,0.08)",
-  },
-  smallHelp: {
-    color: "#6b7280",
-    marginTop: "-8px",
-  },
-  paletteList: {
-    display: "grid",
-    gap: "12px",
-  },
-  dragBlock: {
-    width: "100%",
-    background: "#2563eb",
-    color: "white",
-    border: "none",
-    padding: "13px",
-    borderRadius: "14px",
-    cursor: "grab",
-    fontSize: "15px",
-    fontWeight: "bold",
-    textAlign: "left",
-    boxShadow: "0 5px 0 #1d4ed8",
-    touchAction: "none",
-  },
-  repeatDragBlock: {
-    background: "#f97316",
-    boxShadow: "0 5px 0 #c2410c",
-  },
-  penDragBlock: {
-    background: "#7c3aed",
-    boxShadow: "0 5px 0 #5b21b6",
-  },
-  dropZone: {
-    minHeight: "430px",
-    background: "#f9fafb",
-    border: "2px dashed #cbd5e1",
-    borderRadius: "16px",
-    padding: "16px",
-    marginBottom: "20px",
-  },
-  dropZoneActive: {
-    background: "#dbeafe",
-    borderColor: "#2563eb",
-  },
-  emptyProgram: {
-    color: "#6b7280",
-    textAlign: "center",
-    fontWeight: "bold",
-  },
-  programBlock: {
-    background: "#dbeafe",
-    color: "#1e40af",
-    padding: "10px 12px",
-    borderRadius: "12px",
-    marginBottom: "10px",
-    fontWeight: "bold",
-  },
-  penProgramBlock: {
-    background: "#ede9fe",
-    color: "#5b21b6",
-  },
-  programRepeatBlock: {
-    background: "#fff7ed",
-    borderLeft: "7px solid #f97316",
-    borderRadius: "14px",
-    padding: "12px",
-    marginBottom: "12px",
-  },
-  repeatHeader: {
-    color: "#9a3412",
-    fontWeight: "bold",
-    marginBottom: "10px",
-  },
-  repeatInputInline: {
-    width: "60px",
-    padding: "4px",
-    borderRadius: "6px",
-    border: "1px solid #f97316",
-    fontWeight: "bold",
-    textAlign: "center",
-  },
-  repeatDropZone: {
-    minHeight: "70px",
-    background: "white",
-    border: "2px dashed #fdba74",
-    borderRadius: "12px",
-    padding: "12px",
-    marginLeft: "14px",
-  },
-  actions: {
-    display: "flex",
-    gap: "10px",
-    marginBottom: "20px",
-  },
-  runBtn: {
-    flex: 1,
-    background: "#16a34a",
-    color: "white",
-    border: "none",
-    padding: "12px",
-    borderRadius: "12px",
-    cursor: "pointer",
-    fontWeight: "bold",
-  },
-  clearBtn: {
-    flex: 1,
-    background: "#dc2626",
-    color: "white",
-    border: "none",
-    padding: "12px",
-    borderRadius: "12px",
-    cursor: "pointer",
-    fontWeight: "bold",
-  },
-  message: {
-    fontSize: "18px",
-    fontWeight: "bold",
-    marginTop: "20px",
-  },
-  backLink: {
-    color: "#2563eb",
-    fontWeight: "bold",
-  },
-  dragPreview: {
-    position: "fixed",
-    left: "20px",
-    bottom: "20px",
-    background: "#111827",
-    color: "white",
-    padding: "12px 16px",
-    borderRadius: "12px",
-    fontWeight: "bold",
-    pointerEvents: "none",
-    zIndex: 9999,
-  },
+  page: { minHeight: "100vh", background: "#f3f6fb", color: "#1f2937", padding: "28px", fontFamily: "Arial, sans-serif" },
+  header: { textAlign: "center", marginBottom: "20px" },
+  levelBar: { display: "flex", justifyContent: "center", flexWrap: "wrap", gap: "10px", marginBottom: "22px" },
+  levelBtn: { border: "none", borderRadius: "999px", padding: "10px 14px", fontWeight: "bold", cursor: "pointer", background: "#dbeafe", color: "#1e40af" },
+  levelBtnActive: { background: "#2563eb", color: "white" },
+  levelBtnLocked: { background: "#e5e7eb", color: "#6b7280", cursor: "not-allowed" },
+  layout: { display: "grid", gridTemplateColumns: "minmax(520px, 1fr) 300px 390px", gap: "22px", alignItems: "flex-start" },
+  canvasCard: { background: "white", padding: "22px", borderRadius: "18px", boxShadow: "0 8px 22px rgba(0,0,0,0.08)", overflowX: "auto" },
+  canvasHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", marginBottom: "10px" },
+  goal: { color: "#6b7280", fontWeight: "bold" },
+  canvasWrap: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px", alignItems: "start" },
+  canvas: { width: "100%", maxWidth: "520px", background: "#ffffff", border: "2px solid #d1d5db", borderRadius: "14px" },
+  previewCanvas: { width: "100%", maxWidth: "520px", background: "#ffffff", border: "2px dashed #94a3b8", borderRadius: "14px" },
+  panel: { background: "white", padding: "22px", borderRadius: "18px", boxShadow: "0 8px 22px rgba(0,0,0,0.08)" },
+  smallHelp: { color: "#6b7280", marginTop: "-8px" },
+  paletteList: { display: "grid", gap: "12px" },
+  dragBlock: { width: "100%", background: "#2563eb", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "grab", fontSize: "15px", fontWeight: "bold", textAlign: "left", boxShadow: "0 5px 0 #1d4ed8", touchAction: "none" },
+  repeatDragBlock: { background: "#f97316", boxShadow: "0 5px 0 #c2410c" },
+  penDragBlock: { background: "#7c3aed", boxShadow: "0 5px 0 #5b21b6" },
+  dropZone: { minHeight: "430px", background: "#f9fafb", border: "2px dashed #cbd5e1", borderRadius: "16px", padding: "14px", marginBottom: "20px" },
+  dropZoneActive: { background: "#dbeafe", borderColor: "#2563eb" },
+  emptyProgram: { color: "#6b7280", textAlign: "center", fontWeight: "bold" },
+  programBlock: { background: "#dbeafe", color: "#1e40af", padding: "10px 12px", borderRadius: "12px", marginBottom: "10px", fontWeight: "bold" },
+  programBlockRow: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" },
+  penProgramBlock: { background: "#ede9fe", color: "#5b21b6" },
+  programRepeatBlock: { background: "#fff7ed", borderLeft: "7px solid #f97316", borderRadius: "14px", padding: "12px", marginBottom: "12px" },
+  repeatHeader: { color: "#9a3412", fontWeight: "bold", marginBottom: "10px", display: "flex", alignItems: "center", gap: "8px" },
+  repeatInputInline: { width: "62px", padding: "5px", borderRadius: "7px", border: "1px solid #f97316", fontWeight: "bold", textAlign: "center" },
+  repeatDropZone: { minHeight: "70px", background: "white", border: "2px dashed #fdba74", borderRadius: "12px", padding: "12px", marginLeft: "14px" },
+  colorInput: { width: "46px", height: "34px", border: "none", background: "transparent", cursor: "pointer" },
+  removeBtn: { background: "#ef4444", color: "white", border: "none", borderRadius: "8px", padding: "5px 8px", cursor: "pointer", fontWeight: "bold" },
+  actions: { display: "flex", gap: "10px", marginBottom: "20px" },
+  runBtn: { flex: 1, background: "#16a34a", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  clearBtn: { flex: 1, background: "#dc2626", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  nextBtn: { background: "#111827", color: "white", border: "none", padding: "11px 14px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  message: { fontSize: "18px", fontWeight: "bold", marginTop: "18px", textAlign: "center" },
+  backLink: { color: "#2563eb", fontWeight: "bold" },
+  dragPreview: { position: "fixed", left: "20px", bottom: "20px", background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", pointerEvents: "none", zIndex: 9999 },
 };

@@ -1,21 +1,22 @@
 import { useEffect, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
-import {
-  DndContext,
-  useDraggable,
-  useDroppable,
-} from "@dnd-kit/core";
+import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export default function MinerGame() {
   const [level, setLevel] = useState(1);
   const [customLevel, setCustomLevel] = useState(null);
-
   const [miner, setMiner] = useState({ x: 0, y: 0 });
   const [program, setProgram] = useState([]);
   const [remainingDiamonds, setRemainingDiamonds] = useState({});
+  const [remainingGravel, setRemainingGravel] = useState({});
+  const [revealedHiddenItems, setRevealedHiddenItems] = useState({});
+  const [clearedHiddenItems, setClearedHiddenItems] = useState({});
+  const [diggingCell, setDiggingCell] = useState(null);
+  const [dustCells, setDustCells] = useState({});
   const [collected, setCollected] = useState(0);
-
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [activeDrag, setActiveDrag] = useState(null);
@@ -33,10 +34,9 @@ export default function MinerGame() {
         [0, 0, 0, 1, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: {
-        "2-0": 1,
-        "4-2": 2,
-      },
+      diamonds: { "2-0": 1, "4-2": 2 },
+      gravel: {},
+      hiddenItems: {},
       target: 3,
       optimalBlocks: 7,
     },
@@ -50,11 +50,9 @@ export default function MinerGame() {
         [0, 0, 0, 0, 0],
       ],
       start: { x: 0, y: 2 },
-      diamonds: {
-        "2-0": 2,
-        "4-2": 3,
-        "0-4": 1,
-      },
+      diamonds: { "2-0": 2, "4-2": 3, "0-4": 1 },
+      gravel: {},
+      hiddenItems: {},
       target: 6,
       optimalBlocks: 10,
     },
@@ -68,24 +66,163 @@ export default function MinerGame() {
         [0, 0, 0, 0, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: {
-        "4-0": 4,
-        "2-2": 2,
-        "4-4": 4,
-      },
+      diamonds: { "4-0": 4, "2-2": 2, "4-4": 4 },
+      gravel: {},
+      hiddenItems: {},
       target: 10,
       optimalBlocks: 13,
+    },
+    4: {
+      title: "Miner Game - Level 4",
+      map: [
+        [0, 0, 0, 0, 0, 0],
+        [0, 1, 1, 0, 1, 0],
+        [0, 0, 0, 0, 1, 0],
+        [1, 1, 0, 1, 0, 0],
+        [0, 0, 0, 1, 0, 1],
+        [0, 1, 0, 0, 0, 0],
+      ],
+      start: { x: 0, y: 0 },
+      diamonds: { "3-0": 2, "2-3": 2, "5-5": 3 },
+      gravel: {},
+      hiddenItems: {},
+      target: 7,
+      optimalBlocks: 16,
+    },
+    5: {
+      title: "Level 5 - Hidden Cave Dirt",
+      map: [
+        [0, 0, 0, 0, 0, 0],
+        [1, 1, 0, 1, 1, 0],
+        [0, 0, 0, 0, 0, 0],
+        [0, 1, 1, 1, 0, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 1, 0, 1, 1, 0],
+      ],
+      start: { x: 0, y: 2 },
+      diamonds: { "5-0": 2 },
+      gravel: {},
+      hiddenItems: { "2-2": "diamond", "4-2": "gravel", "4-4": "diamond" },
+      target: 4,
+      optimalBlocks: 18,
+    },
+    6: {
+      title: "Level 6 - If / Else Cave Practice",
+      map: [
+        [0, 0, 0, 0, 0, 0],
+        [0, 1, 0, 1, 1, 0],
+        [0, 1, 0, 0, 0, 0],
+        [0, 0, 0, 1, 0, 1],
+        [1, 1, 0, 1, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+      ],
+      start: { x: 0, y: 0 },
+      diamonds: { "5-0": 1 },
+      gravel: {},
+      hiddenItems: { "2-0": "gravel", "2-3": "diamond", "4-3": "gravel", "5-5": "diamond" },
+      target: 3,
+      optimalBlocks: 22,
+    },
+    7: {
+      title: "Level 7 - Darker Mine",
+      map: [
+        [0, 0, 0, 1, 0, 0, 0],
+        [1, 1, 0, 1, 0, 1, 0],
+        [0, 0, 0, 0, 0, 1, 0],
+        [0, 1, 1, 1, 0, 0, 0],
+        [0, 0, 0, 0, 0, 1, 1],
+        [0, 1, 0, 1, 0, 0, 0],
+        [0, 0, 0, 1, 1, 1, 0],
+      ],
+      start: { x: 0, y: 0 },
+      diamonds: { "6-0": 2 },
+      gravel: {},
+      hiddenItems: { "2-2": "diamond", "4-2": "gravel", "4-4": "diamond", "2-6": "gravel", "6-6": "diamond" },
+      target: 5,
+      optimalBlocks: 28,
+    },
+    8: {
+      title: "Level 8 - Long Mine Tunnel",
+      map: [
+        [0, 0, 0, 0, 0, 0, 0],
+        [0, 1, 1, 1, 0, 1, 0],
+        [0, 0, 0, 1, 0, 1, 0],
+        [1, 1, 0, 0, 0, 0, 0],
+        [0, 0, 0, 1, 1, 1, 0],
+        [0, 1, 0, 0, 0, 0, 0],
+        [0, 1, 1, 1, 0, 1, 0],
+      ],
+      start: { x: 0, y: 0 },
+      diamonds: { "6-3": 2 },
+      gravel: {},
+      hiddenItems: { "4-0": "diamond", "4-2": "gravel", "2-3": "diamond", "2-5": "gravel", "4-6": "diamond" },
+      target: 5,
+      optimalBlocks: 30,
+    },
+    9: {
+      title: "Level 9 - Advanced Conditions",
+      map: [
+        [0, 0, 0, 0, 1, 0, 0],
+        [1, 1, 1, 0, 1, 0, 1],
+        [0, 0, 0, 0, 0, 0, 0],
+        [0, 1, 0, 1, 1, 1, 0],
+        [0, 1, 0, 0, 0, 0, 0],
+        [0, 0, 0, 1, 1, 1, 0],
+        [1, 1, 0, 0, 0, 0, 0],
+      ],
+      start: { x: 0, y: 2 },
+      diamonds: { "6-0": 2 },
+      gravel: {},
+      hiddenItems: { "3-0": "gravel", "5-0": "diamond", "2-2": "diamond", "6-2": "gravel", "4-4": "diamond", "2-6": "gravel", "6-6": "diamond" },
+      target: 6,
+      optimalBlocks: 36,
+    },
+    10: {
+      title: "Level 10 - Final Crystal Cave",
+      map: [
+        [0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 1, 1, 1, 0, 1, 1, 0],
+        [0, 0, 0, 1, 0, 0, 0, 0],
+        [1, 1, 0, 1, 1, 1, 0, 1],
+        [0, 0, 0, 0, 0, 1, 0, 0],
+        [0, 1, 1, 1, 0, 0, 0, 1],
+        [0, 0, 0, 1, 0, 1, 0, 0],
+        [1, 1, 0, 0, 0, 0, 0, 0],
+      ],
+      start: { x: 0, y: 0 },
+      diamonds: { "7-0": 2 },
+      gravel: {},
+      hiddenItems: { "4-0": "gravel", "4-2": "diamond", "6-2": "gravel", "2-4": "diamond", "4-4": "gravel", "6-5": "diamond", "2-7": "gravel", "7-7": "diamond" },
+      target: 5,
+      optimalBlocks: 42,
     },
   };
 
   const currentLevel = customLevel || levels[level];
 
+  const directionOptions = {
+    up: { label: "Up", dx: 0, dy: -1, symbol: "⬆️" },
+    down: { label: "Down", dx: 0, dy: 1, symbol: "⬇️" },
+    left: { label: "Left", dx: -1, dy: 0, symbol: "⬅️" },
+    right: { label: "Right", dx: 1, dy: 0, symbol: "➡️" },
+  };
+
   const paletteBlocks = [
-    { type: "move", label: "Move Up", dx: 0, dy: -1, symbol: "⬆️" },
-    { type: "move", label: "Move Down", dx: 0, dy: 1, symbol: "⬇️" },
-    { type: "move", label: "Move Left", dx: -1, dy: 0, symbol: "⬅️" },
-    { type: "move", label: "Move Right", dx: 1, dy: 0, symbol: "➡️" },
+    { type: "move", label: "Move", direction: "right", symbol: "➡️" },
     { type: "pickup", label: "Pick Up", symbol: "⛏️" },
+    { type: "shovel", label: "Shovel", symbol: "🪏" },
+     ...(level >= 5 || customLevel
+    ? [
+        {
+          type: "ifelse",
+          label: "If / Else",
+          symbol: "🔀",
+          condition: "diamond",
+          thenBody: [],
+          elseBody: [],
+        },
+      ]
+    : []),
     { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
   ];
 
@@ -97,40 +234,31 @@ export default function MinerGame() {
       }
 
       const taskSnap = await getDoc(doc(db, "tasks", taskId));
-
       if (!taskSnap.exists()) {
         resetLevel(levels[1]);
         return;
       }
 
       const taskData = taskSnap.data();
-
-      if (taskData.activityType !== "custom-miner" || !taskData.customGameId) {
+      if (!taskData.customGameId) {
         resetLevel(levels[1]);
         return;
       }
 
-      const gameSnap = await getDoc(
-        doc(db, "customGames", taskData.customGameId)
-      );
-
+      const gameSnap = await getDoc(doc(db, "customGames", taskData.customGameId));
       if (!gameSnap.exists()) {
         resetLevel(levels[1]);
         return;
       }
 
       const game = gameSnap.data();
-
       const map = [];
-
       for (let y = 0; y < game.gridSize; y++) {
         const row = [];
-
         for (let x = 0; x < game.gridSize; x++) {
           const key = `${x}-${y}`;
           row.push(game.walls.includes(key) ? 1 : 0);
         }
-
         map.push(row);
       }
 
@@ -139,6 +267,8 @@ export default function MinerGame() {
         map,
         start: game.start,
         diamonds: game.diamonds,
+        gravel: game.gravel || {},
+        hiddenItems: game.hiddenItems || {},
         target: game.target,
         optimalBlocks: game.optimalBlocks || 12,
       };
@@ -153,6 +283,11 @@ export default function MinerGame() {
   const resetLevel = (levelData) => {
     setMiner(levelData.start);
     setRemainingDiamonds({ ...levelData.diamonds });
+    setRemainingGravel({ ...(levelData.gravel || {}) });
+    setRevealedHiddenItems({});
+    setClearedHiddenItems({});
+    setDiggingCell(null);
+    setDustCells({});
     setCollected(0);
     setProgram([]);
     setMessage("");
@@ -160,7 +295,6 @@ export default function MinerGame() {
 
   const changeLevel = (newLevel) => {
     if (running) return;
-
     setCustomLevel(null);
     setLevel(newLevel);
     resetLevel(levels[newLevel]);
@@ -170,200 +304,115 @@ export default function MinerGame() {
     ...block,
     id: crypto.randomUUID(),
     body: block.type === "repeat" ? [] : undefined,
+    thenBody: block.type === "ifelse" ? [] : undefined,
+    elseBody: block.type === "ifelse" ? [] : undefined,
   });
 
   const addBlockToContainer = (blocks, containerId, newBlock) => {
-    if (containerId === "program-root") {
-      return [...blocks, newBlock];
-    }
+    if (containerId === "program-root") return [...blocks, newBlock];
 
     return blocks.map((block) => {
-      if (block.id === containerId && block.type === "repeat") {
-        return {
-          ...block,
-          body: [...block.body, newBlock],
-        };
-      }
-
       if (block.type === "repeat") {
+        if (block.id === containerId) return { ...block, body: [...block.body, newBlock] };
+        return { ...block, body: addBlockToContainer(block.body, containerId, newBlock) };
+      }
+
+      if (block.type === "ifelse") {
+        if (containerId === `${block.id}:then`) return { ...block, thenBody: [...block.thenBody, newBlock] };
+        if (containerId === `${block.id}:else`) return { ...block, elseBody: [...block.elseBody, newBlock] };
         return {
           ...block,
-          body: addBlockToContainer(block.body, containerId, newBlock),
+          thenBody: addBlockToContainer(block.thenBody, containerId, newBlock),
+          elseBody: addBlockToContainer(block.elseBody, containerId, newBlock),
         };
       }
 
+      return block;
+    });
+  };
+
+  const updateBlockById = (blocks, blockId, updater) => {
+    return blocks.map((block) => {
+      if (block.id === blockId) return updater(block);
+      if (block.type === "repeat") return { ...block, body: updateBlockById(block.body, blockId, updater) };
+      if (block.type === "ifelse") {
+        return {
+          ...block,
+          thenBody: updateBlockById(block.thenBody, blockId, updater),
+          elseBody: updateBlockById(block.elseBody, blockId, updater),
+        };
+      }
       return block;
     });
   };
 
   const updateRepeatTimes = (blocks, blockId, value) => {
-    return blocks.map((block) => {
-      if (block.id === blockId) {
-        return {
-          ...block,
-          times: Math.max(Number(value), 1),
-        };
-      }
-
-      if (block.type === "repeat") {
-        return {
-          ...block,
-          body: updateRepeatTimes(block.body, blockId, value),
-        };
-      }
-
-      return block;
-    });
+    return updateBlockById(blocks, blockId, (block) => ({ ...block, times: Math.max(Number(value), 1) }));
   };
 
-  const handleDragStart = (event) => {
-    setActiveDrag(event.active.data.current);
+  const updateMoveDirection = (blocks, blockId, value) => {
+    return updateBlockById(blocks, blockId, (block) => ({
+      ...block,
+      direction: value,
+      symbol: directionOptions[value].symbol,
+    }));
   };
+
+  const updateIfElseCondition = (blocks, blockId, value) => {
+    return updateBlockById(blocks, blockId, (block) => ({ ...block, condition: value }));
+  };
+
+  const handleDragStart = (event) => setActiveDrag(event.active.data.current);
 
   const handleDragEnd = (event) => {
     const { active, over } = event;
     setActiveDrag(null);
-
     if (!over) return;
-
     const draggedBlock = active.data.current;
-    const containerId = over.id;
-
     if (!draggedBlock) return;
-
-    const newBlock = makeBlock(draggedBlock);
-
-    setProgram((prev) => addBlockToContainer(prev, containerId, newBlock));
+    setProgram((prev) => addBlockToContainer(prev, over.id, makeBlock(draggedBlock)));
     setMessage("");
   };
 
   const clearProgram = () => {
-    if (running) return;
-    resetLevel(currentLevel);
-  };
-
-  const expandProgram = () => {
-    const expanded = [];
-
-    const expandBlock = (block) => {
-      if (block.type === "repeat") {
-        for (let i = 0; i < block.times; i++) {
-          block.body.forEach(expandBlock);
-        }
-        return;
-      }
-
-      expanded.push(block);
-    };
-
-    program.forEach(expandBlock);
-    return expanded;
+    if (!running) resetLevel(currentLevel);
   };
 
   const isBlocked = (pos) => {
-    if (
-      pos.y < 0 ||
-      pos.y >= currentLevel.map.length ||
-      pos.x < 0 ||
-      pos.x >= currentLevel.map[0].length
-    ) {
-      return true;
-    }
-
+    if (pos.y < 0 || pos.y >= currentLevel.map.length || pos.x < 0 || pos.x >= currentLevel.map[0].length) return true;
     return currentLevel.map[pos.y][pos.x] === 1;
   };
 
-  const runProgram = async () => {
-    if (program.length === 0) {
-      setMessage("⚠️ Drag some blocks first!");
-      return;
-    }
+  const keyOf = (pos) => `${pos.x}-${pos.y}`;
 
-    setRunning(true);
-    setMessage("▶️ Running miner program...");
-
-    let current = { ...currentLevel.start };
-    let diamonds = { ...currentLevel.diamonds };
-    let currentCollected = 0;
-
-    setMiner(current);
-    setRemainingDiamonds(diamonds);
-    setCollected(0);
-
-    const expandedProgram = expandProgram();
-
-    for (let i = 0; i < expandedProgram.length; i++) {
-      const cmd = expandedProgram[i];
-
-      await wait(450);
-
-      if (cmd.type === "move") {
-        const next = {
-          x: current.x + cmd.dx,
-          y: current.y + cmd.dy,
-        };
-
-        if (isBlocked(next)) {
-          setMessage("❌ Miner hit a wall or went outside!");
-          await saveProgress("failed", 0, expandedProgram.length, currentCollected);
-          setRunning(false);
-          return;
-        }
-
-        current = next;
-        setMiner(current);
-      }
-
-      if (cmd.type === "pickup") {
-        const key = `${current.x}-${current.y}`;
-
-        if (!diamonds[key] || diamonds[key] <= 0) {
-          setMessage("⚠️ No diamonds here to pick up!");
-          await saveProgress("failed", 0, expandedProgram.length, currentCollected);
-          setRunning(false);
-          return;
-        }
-
-        diamonds[key] -= 1;
-        currentCollected += 1;
-
-        setRemainingDiamonds({ ...diamonds });
-        setCollected(currentCollected);
-      }
-
-      if (currentCollected === currentLevel.target) {
-        const score = calculateScore();
-        setMessage(`💎 Completed! Score: ${score}`);
-        await saveProgress(
-          "completed",
-          score,
-          expandedProgram.length,
-          currentCollected
-        );
-        setRunning(false);
-        return;
-      }
-    }
-
-    setMessage(
-      `⚠️ Program finished. Collected ${currentCollected}/${currentLevel.target} diamonds.`
-    );
-
-    await saveProgress("failed", 0, expandedProgram.length, currentCollected);
-    setRunning(false);
+  const getCurrentHiddenType = (pos, hiddenItems, revealed, cleared) => {
+    const key = keyOf(pos);
+    if (!hiddenItems[key] || cleared[key]) return null;
+    if (!revealed[key]) return null;
+    return hiddenItems[key];
   };
 
-  const calculateScore = () => {
-    const penalty = Math.max(program.length - currentLevel.optimalBlocks, 0) * 10;
-    return Math.max(100 - penalty, 10);
+  const getCellCondition = (pos, diamonds, gravel, hiddenItems, revealed, cleared) => {
+    const key = keyOf(pos);
+    const hiddenType = getCurrentHiddenType(pos, hiddenItems, revealed, cleared);
+    if (hiddenType) return hiddenType;
+    if ((diamonds[key] || 0) > 0) return "diamond";
+    if ((gravel[key] || 0) > 0) return "gravel";
+    return "empty";
   };
 
-  const saveProgress = async (
-    status,
-    score,
-    expandedCommandsUsed,
-    diamondsCollected
-  ) => {
+  const triggerDust = (key) => {
+    setDustCells((prev) => ({ ...prev, [key]: Date.now() }));
+    setTimeout(() => {
+      setDustCells((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+    }, 650);
+  };
+
+  const saveProgress = async (status, score, expandedCommandsUsed, diamondsCollected) => {
     const user = auth.currentUser;
     if (!user || !taskId) return;
 
@@ -389,32 +438,183 @@ export default function MinerGame() {
     });
   };
 
-  const getRemainingDiamondsAt = (x, y) => {
-    const key = `${x}-${y}`;
-    return remainingDiamonds[key] || 0;
+  const calculateScore = () => {
+    const penalty = Math.max(program.length - currentLevel.optimalBlocks, 0) * 10;
+    return Math.max(100 - penalty, 10);
   };
 
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const runProgram = async () => {
+    if (program.length === 0) {
+      setMessage("⚠️ Drag some blocks first!");
+      return;
+    }
+
+    setRunning(true);
+    setMessage("🕯️ The miner enters the cave...");
+
+    let current = { ...currentLevel.start };
+    let diamonds = { ...currentLevel.diamonds };
+    let gravel = { ...(currentLevel.gravel || {}) };
+    let revealed = {};
+    let clearedHidden = {};
+    const hiddenItems = { ...(currentLevel.hiddenItems || {}) };
+    let currentCollected = 0;
+    let commandsUsed = 0;
+
+    const revealCell = (pos) => {
+      const key = keyOf(pos);
+      if (hiddenItems[key] && !clearedHidden[key]) {
+        revealed[key] = true;
+        setRevealedHiddenItems({ ...revealed });
+        triggerDust(key);
+      }
+    };
+
+    const fail = async (text) => {
+      setMessage(text);
+      await saveProgress("failed", 0, commandsUsed, currentCollected);
+      setRunning(false);
+      setDiggingCell(null);
+      return { ok: false };
+    };
+
+    setMiner(current);
+    setRemainingDiamonds(diamonds);
+    setRemainingGravel(gravel);
+    setRevealedHiddenItems(revealed);
+    setClearedHiddenItems(clearedHidden);
+    setCollected(0);
+    revealCell(current);
+
+    const executeBlocks = async (blocks) => {
+      for (const cmd of blocks) {
+        await wait(430);
+        commandsUsed += 1;
+
+        if (cmd.type === "repeat") {
+          for (let i = 0; i < cmd.times; i++) {
+            const result = await executeBlocks(cmd.body);
+            if (!result.ok || result.completed) return result;
+          }
+          continue;
+        }
+
+        if (cmd.type === "ifelse") {
+          const currentType = getCellCondition(current, diamonds, gravel, hiddenItems, revealed, clearedHidden);
+          const branch = currentType === cmd.condition ? cmd.thenBody : cmd.elseBody;
+          setMessage(`🔀 Found ${currentType}. Running ${currentType === cmd.condition ? "IF" : "ELSE"} branch.`);
+          const result = await executeBlocks(branch);
+          if (!result.ok || result.completed) return result;
+          continue;
+        }
+
+        if (cmd.type === "move") {
+          const dir = directionOptions[cmd.direction] || directionOptions.right;
+          const next = { x: current.x + dir.dx, y: current.y + dir.dy };
+          if (isBlocked(next)) return await fail("❌ The miner hit a cave wall!");
+          current = next;
+          setMiner(current);
+          setMessage(`${dir.symbol} Moving ${dir.label} through the tunnel...`);
+          revealCell(current);
+          continue;
+        }
+
+        if (cmd.type === "pickup") {
+          const key = keyOf(current);
+          setDiggingCell(key);
+          triggerDust(key);
+          await wait(260);
+
+          const hiddenType = getCurrentHiddenType(current, hiddenItems, revealed, clearedHidden);
+          if (hiddenType === "gravel") return await fail("⚠️ This is gravel. Use Shovel, not Pick Up!");
+
+          if (hiddenType === "diamond") {
+            clearedHidden[key] = true;
+            currentCollected += 1;
+            setClearedHiddenItems({ ...clearedHidden });
+            setCollected(currentCollected);
+            setMessage("💎 Hidden diamond collected!");
+          } else {
+            if (!diamonds[key] || diamonds[key] <= 0) return await fail("⚠️ No diamond here to pick up!");
+            diamonds[key] -= 1;
+            currentCollected += 1;
+            setRemainingDiamonds({ ...diamonds });
+            setCollected(currentCollected);
+            setMessage("⛏️ Diamond mined!");
+          }
+
+          setDiggingCell(null);
+        }
+
+        if (cmd.type === "shovel") {
+          const key = keyOf(current);
+          setDiggingCell(key);
+          triggerDust(key);
+          await wait(260);
+
+          const hiddenType = getCurrentHiddenType(current, hiddenItems, revealed, clearedHidden);
+          if (hiddenType === "diamond") return await fail("⚠️ This is diamond. Use Pick Up, not Shovel!");
+
+          if (hiddenType === "gravel") {
+            clearedHidden[key] = true;
+            setClearedHiddenItems({ ...clearedHidden });
+            setMessage("🪏 Gravel cleared!");
+          } else {
+            if (!gravel[key] || gravel[key] <= 0) return await fail("⚠️ No gravel here to shovel!");
+            gravel[key] -= 1;
+            setRemainingGravel({ ...gravel });
+            setMessage("🪏 Gravel cleared!");
+          }
+
+          setDiggingCell(null);
+        }
+
+        if (currentCollected === currentLevel.target) {
+          const score = calculateScore();
+          setMessage(`🏆 Cave completed! Score: ${score}`);
+          await saveProgress("completed", score, commandsUsed, currentCollected);
+          setRunning(false);
+          setDiggingCell(null);
+          return { ok: true, completed: true };
+        }
+      }
+
+      return { ok: true, completed: false };
+    };
+
+    const result = await executeBlocks(program);
+    if (result.ok && !result.completed) {
+      setMessage(`⚠️ Program finished. Collected ${currentCollected}/${currentLevel.target} diamonds.`);
+      await saveProgress("failed", 0, commandsUsed, currentCollected);
+      setRunning(false);
+      setDiggingCell(null);
+    }
+  };
+
+  const getRemainingDiamondsAt = (x, y) => remainingDiamonds[`${x}-${y}`] || 0;
+  const getRemainingGravelAt = (x, y) => remainingGravel[`${x}-${y}`] || 0;
 
   return (
     <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+      <style>{caveCss}</style>
       <div style={styles.page}>
         <div style={styles.header}>
-          <h1>{currentLevel.title || "Miner Game"}</h1>
-          <p>
-            Drag blocks into the program area. Use Pick Up multiple times when a
-            cell has more than one diamond.
+          <div style={styles.titleBadge}>🕯️ Underground Coding Mine</div>
+          <h1 style={styles.h1}>{currentLevel.title || "Miner Game"}</h1>
+          <p style={styles.subtitle}>
+            Move through the cave, reveal hidden dirt, then use Pick Up for diamonds and Shovel for gravel.
           </p>
 
           {!customLevel && (
             <div style={styles.levelButtons}>
-              {[1, 2, 3].map((l) => (
+              {Object.keys(levels).map((l) => (
                 <button
                   key={l}
-                  style={level === l ? styles.activeLevelBtn : styles.levelBtn}
-                  onClick={() => changeLevel(l)}
+                  style={Number(l) === level ? styles.activeLevelBtn : styles.levelBtn}
+                  onClick={() => changeLevel(Number(l))}
+                  disabled={running}
                 >
-                  Level {l}
+                  {l}
                 </button>
               ))}
             </div>
@@ -423,63 +623,88 @@ export default function MinerGame() {
 
         <div style={styles.layout}>
           <div style={styles.boardCard}>
-            <h2>
-              Diamonds: {collected} / {currentLevel.target}
-            </h2>
+            <h2 style={styles.counter}>💎 Diamonds: {collected} / {currentLevel.target}</h2>
+            <div style={styles.caveFrame}>
+              <div style={styles.boardWrap}>
+                <div
+                  style={{
+                    ...styles.grid,
+                    gridTemplateColumns: `repeat(${currentLevel.map[0].length}, 70px)`,
+                    gridTemplateRows: `repeat(${currentLevel.map.length}, 70px)`,
+                  }}
+                >
+                  {currentLevel.map.map((row, y) =>
+                  row.map((cell, x) => {
+                    const key = `${x}-${y}`;
+                    const diamonds = getRemainingDiamondsAt(x, y);
+                    const gravelCount = getRemainingGravelAt(x, y);
+                    const hiddenType = currentLevel.hiddenItems?.[key];
+                    const isRevealed = revealedHiddenItems[key];
+                    const isCleared = clearedHiddenItems[key];
+                    const hasMiner = miner.x === x && miner.y === y;
+                    const hasDust = dustCells[key];
+                    const isDigging = diggingCell === key;
 
-            <div
-              style={{
-                ...styles.grid,
-                gridTemplateColumns: `repeat(${currentLevel.map[0].length}, 70px)`,
-                gridTemplateRows: `repeat(${currentLevel.map.length}, 70px)`,
-              }}
-            >
-              {currentLevel.map.map((row, y) =>
-                row.map((cell, x) => {
-                  const diamonds = getRemainingDiamondsAt(x, y);
+                    return (
+                      <div
+                        key={key}
+                        className={`cave-cell ${cell === 1 ? "rock-wall" : "floor-tile"} ${hiddenType && !isCleared ? "hidden-dirt" : ""} ${isDigging ? "digging" : ""}`}
+                        style={styles.cell}
+                      >
+                        {cell !== 1 && <span style={styles.cellShade} />}
 
-                  return (
-                    <div
-                      key={`${x}-${y}`}
-                      style={{
-                        ...styles.cell,
-                        ...(cell === 1 ? styles.wall : {}),
-                      }}
-                    >
-                      {diamonds > 0 && (
-                        <span style={styles.diamond}>💎x{diamonds}</span>
-                      )}
+                        {hiddenType && !isCleared && !isRevealed && <span style={styles.hiddenMark}>?</span>}
+                        {hiddenType && !isCleared && isRevealed && (
+                          <span style={hiddenType === "diamond" ? styles.diamond : styles.gravel}>
+                            {hiddenType === "diamond" ? "💎" : "🪨"}
+                          </span>
+                        )}
+                        {!hiddenType && diamonds > 0 && <span style={styles.diamond}>💎x{diamonds}</span>}
+                        {!hiddenType && gravelCount > 0 && <span style={styles.gravel}>🪨x{gravelCount}</span>}
+                        {hasDust && <span className="dust-cloud">☁️</span>}
+                        {hasMiner && (
+  <img
+    src="/sprites/miner.png"
+    alt="miner"
+    style={styles.miner}
+  />
+)}
+                        {hasMiner && <span style={styles.lightAura} />}
+                      </div>
+                    );
+                  })
+                  )}
+                </div>
 
-                      {miner.x === x && miner.y === y && (
-                        <span style={styles.miner}>⛏️</span>
-                      )}
-                    </div>
-                  );
-                })
-              )}
+                <div
+                  style={{
+                    ...styles.lightOverlay,
+                    background: `radial-gradient(
+                      circle at ${miner.x * 70 + 35}px ${miner.y * 70 + 35}px,
+                      transparent 0px,
+                      transparent 95px,
+                      rgba(0, 0, 0, 0.42) 145px,
+                      rgba(0, 0, 0, 0.7) 245px   
+                    )`,
+                  }}
+                />
+              </div>
             </div>
-
             <p style={styles.message}>{message}</p>
           </div>
 
           <div style={styles.panel}>
-            <h2>Block Palette</h2>
+            <h2>🧰 Block Palette</h2>
             <p style={styles.smallHelp}>Drag blocks into your program.</p>
-
             <div style={styles.paletteList}>
               {paletteBlocks.map((block, index) => (
-                <DraggablePaletteBlock
-                  key={`${block.label}-${index}`}
-                  id={`palette-${block.label}-${index}`}
-                  block={block}
-                />
+                <DraggablePaletteBlock key={`${block.label}-${index}`} id={`palette-${block.label}-${index}`} block={block} />
               ))}
             </div>
           </div>
 
           <div style={styles.panel}>
-            <h2>My Program</h2>
-
+            <h2>📜 My Program</h2>
             <DroppableArea id="program-root">
               {program.length === 0 ? (
                 <p style={styles.emptyProgram}>Drop blocks here.</p>
@@ -490,356 +715,296 @@ export default function MinerGame() {
                     block={block}
                     setProgram={setProgram}
                     updateRepeatTimes={updateRepeatTimes}
+                    updateMoveDirection={updateMoveDirection}
+                    updateIfElseCondition={updateIfElseCondition}
+                    directionOptions={directionOptions}
                   />
                 ))
               )}
             </DroppableArea>
 
             <div style={styles.actions}>
-              <button style={styles.runBtn} onClick={runProgram}>
-                ▶ Run
-              </button>
-
-              <button style={styles.clearBtn} onClick={clearProgram}>
-                🗑 Clear
-              </button>
+              <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
+              <button style={styles.clearBtn} onClick={clearProgram} disabled={running}>🗑 Clear</button>
             </div>
-
-            <a style={styles.backLink} href="/student-tasks">
-              Back to Activities
-            </a>
+            <a style={styles.backLink} href="/student-tasks">Back to Activities</a>
           </div>
         </div>
       </div>
 
-      {activeDrag && (
-        <div style={styles.dragPreview}>
-          {activeDrag.symbol} {activeDrag.label}
-        </div>
-      )}
+      {activeDrag && <div style={styles.dragPreview}>{activeDrag.symbol} {activeDrag.label}</div>}
     </DndContext>
   );
 }
 
 function DraggablePaletteBlock({ id, block }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } =
-    useDraggable({
-      id,
-      data: block,
-    });
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id, data: block });
 
   const style = {
     ...styles.dragBlock,
     ...(block.type === "repeat" ? styles.repeatDragBlock : {}),
-    transform: transform
-      ? `translate3d(${transform.x}px, ${transform.y}px, 0)`
-      : undefined,
-    opacity: isDragging ? 0.4 : 1,
+    ...(block.type === "ifelse" ? styles.ifElseDragBlock : {}),
+    ...(block.type === "pickup" ? styles.pickupDragBlock : {}),
+    ...(block.type === "shovel" ? styles.shovelDragBlock : {}),
+    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
+    opacity: isDragging ? 0.45 : 1,
   };
 
-  return (
-    <button ref={setNodeRef} style={style} {...listeners} {...attributes}>
-      {block.symbol} {block.label}
-    </button>
-  );
+  return <button ref={setNodeRef} style={style} {...listeners} {...attributes}>{block.symbol} {block.label}</button>;
 }
 
 function DroppableArea({ id, children }) {
   const { setNodeRef, isOver } = useDroppable({ id });
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={{
-        ...styles.dropZone,
-        ...(isOver ? styles.dropZoneActive : {}),
-      }}
-    >
-      {children}
-    </div>
-  );
+  return <div ref={setNodeRef} style={{ ...styles.dropZone, ...(isOver ? styles.dropZoneActive : {}) }}>{children}</div>;
 }
 
-function ProgramBlock({ block, setProgram, updateRepeatTimes }) {
+function ProgramBlock({ block, setProgram, updateRepeatTimes, updateMoveDirection, updateIfElseCondition, directionOptions }) {
+  const commonProps = { setProgram, updateRepeatTimes, updateMoveDirection, updateIfElseCondition, directionOptions };
+
   if (block.type === "repeat") {
     return (
       <div style={styles.programRepeatBlock}>
-        <div style={styles.repeatHeader}>
-          🔁 Repeat{" "}
-          <input
-            type="number"
-            min="1"
-            value={block.times}
-            onChange={(e) =>
-              setProgram((prev) =>
-                updateRepeatTimes(prev, block.id, e.target.value)
-              )
-            }
-            style={styles.repeatInputInline}
-          />{" "}
-          times
-        </div>
-
+        <div style={styles.repeatHeader}>🔁 Repeat <input type="number" min="1" value={block.times} onChange={(e) => setProgram((prev) => updateRepeatTimes(prev, block.id, e.target.value))} style={styles.repeatInputInline} /> times</div>
         <RepeatDropZone id={block.id}>
-          {block.body.length === 0 ? (
-            <p style={styles.emptyProgram}>Drop blocks inside repeat.</p>
-          ) : (
-            block.body.map((inner) => (
-              <ProgramBlock
-                key={inner.id}
-                block={inner}
-                setProgram={setProgram}
-                updateRepeatTimes={updateRepeatTimes}
-              />
-            ))
-          )}
+          {block.body.length === 0 ? <p style={styles.emptyProgram}>Drop blocks inside repeat.</p> : block.body.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)}
         </RepeatDropZone>
       </div>
     );
   }
 
-  return (
-    <div
-      style={{
-        ...styles.programBlock,
-        ...(block.type === "pickup" ? styles.pickupProgramBlock : {}),
-      }}
-    >
-      {block.symbol} {block.label}
-    </div>
-  );
+  if (block.type === "ifelse") {
+    return (
+      <div style={styles.programIfElseBlock}>
+        <div style={styles.ifElseHeader}>
+          🔀 If current block is
+          <select value={block.condition} onChange={(e) => setProgram((prev) => updateIfElseCondition(prev, block.id, e.target.value))} style={styles.inlineSelect}>
+            <option value="diamond">diamond 💎</option>
+            <option value="gravel">gravel 🪨</option>
+          </select>
+        </div>
+        <div style={styles.branchLabel}>IF</div>
+        <RepeatDropZone id={`${block.id}:then`}>
+          {block.thenBody.length === 0 ? <p style={styles.emptyProgram}>Drop IF blocks here.</p> : block.thenBody.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)}
+        </RepeatDropZone>
+        <div style={styles.branchLabel}>ELSE</div>
+        <RepeatDropZone id={`${block.id}:else`}>
+          {block.elseBody.length === 0 ? <p style={styles.emptyProgram}>Drop ELSE blocks here.</p> : block.elseBody.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)}
+        </RepeatDropZone>
+      </div>
+    );
+  }
+
+  if (block.type === "move") {
+    return (
+      <div style={styles.programBlock}>
+        🚶 Move
+        <select value={block.direction} onChange={(e) => setProgram((prev) => updateMoveDirection(prev, block.id, e.target.value))} style={styles.inlineSelect}>
+          {Object.entries(directionOptions).map(([value, dir]) => <option key={value} value={value}>{dir.symbol} {dir.label}</option>)}
+        </select>
+      </div>
+    );
+  }
+
+  return <div style={{ ...styles.programBlock, ...(block.type === "pickup" ? styles.pickupProgramBlock : {}), ...(block.type === "shovel" ? styles.shovelProgramBlock : {}) }}>{block.symbol} {block.label}</div>;
 }
 
 function RepeatDropZone({ id, children }) {
   const { setNodeRef, isOver } = useDroppable({ id });
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={{
-        ...styles.repeatDropZone,
-        ...(isOver ? styles.dropZoneActive : {}),
-      }}
-    >
-      {children}
-    </div>
-  );
+  return <div ref={setNodeRef} style={{ ...styles.repeatDropZone, ...(isOver ? styles.dropZoneActive : {}) }}>{children}</div>;
 }
+
+const caveCss = `
+@keyframes minerBob {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-4px) scale(1.03); }
+}
+@keyframes dustPop {
+  0% { opacity: 0; transform: scale(0.4) translateY(10px); }
+  45% { opacity: 0.85; transform: scale(1.1) translateY(-5px); }
+  100% { opacity: 0; transform: scale(1.8) translateY(-18px); }
+}
+@keyframes crackPulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.45); }
+}
+.cave-cell {
+  overflow: hidden;
+  box-shadow: inset 0 0 18px rgba(0,0,0,0.55), 0 3px 0 rgba(0,0,0,0.35);
+}
+.floor-tile {
+  background: transparent;
+}
+.rock-wall {
+  background: #000;
+}
+.hidden-dirt {
+  background-image: url('/textures/rock.png');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+.digging {
+  animation: crackPulse 0.28s ease-in-out infinite;
+}
+.digging::after {
+  content: "";
+  position: absolute;
+  inset: 13px;
+  border-radius: 10px;
+  background:
+    linear-gradient(35deg, transparent 46%, rgba(255, 235, 180, .8) 48%, transparent 52%),
+    linear-gradient(140deg, transparent 46%, rgba(255, 235, 180, .65) 48%, transparent 52%);
+  opacity: .75;
+  z-index: 3;
+}
+.miner-sprite {
+  animation: minerBob 0.75s ease-in-out infinite;
+}
+.dust-cloud {
+  position: absolute;
+  z-index: 4;
+  font-size: 28px;
+  animation: dustPop 0.65s ease-out forwards;
+  pointer-events: none;
+}
+`;
 
 const styles = {
   page: {
     minHeight: "100vh",
-    background: "#f3f6fb",
-    color: "#1f2937",
+    background: "radial-gradient(circle at top, #47321f 0, #17110d 35%, #090706 100%)",
+    color: "#f8ead2",
     padding: "30px",
     fontFamily: "Arial, sans-serif",
   },
-  header: {
-    textAlign: "center",
-    marginBottom: "25px",
+  header: { textAlign: "center", marginBottom: "25px" },
+  titleBadge: {
+    display: "inline-block",
+    padding: "8px 14px",
+    borderRadius: "999px",
+    background: "rgba(255, 199, 119, 0.14)",
+    border: "1px solid rgba(255, 213, 146, 0.35)",
+    color: "#ffdca4",
+    fontWeight: "bold",
+    marginBottom: "10px",
   },
-  levelButtons: {
-    display: "flex",
-    justifyContent: "center",
-    gap: "10px",
-    marginTop: "15px",
-  },
+  h1: { margin: "6px 0", color: "#ffe8bf", textShadow: "0 0 18px rgba(255, 180, 89, .35)" },
+  subtitle: { color: "#cbb69d", margin: "0 auto", maxWidth: "760px" },
+  levelButtons: { display: "flex", justifyContent: "center", flexWrap: "wrap", gap: "8px", marginTop: "18px" },
   levelBtn: {
-    background: "#e5e7eb",
-    color: "#1f2937",
-    border: "none",
-    padding: "10px 16px",
+    background: "#2b211a",
+    color: "#f5d7ad",
+    border: "1px solid #5c432f",
+    padding: "9px 13px",
     borderRadius: "10px",
     cursor: "pointer",
     fontWeight: "bold",
   },
   activeLevelBtn: {
-    background: "#2563eb",
-    color: "white",
-    border: "none",
-    padding: "10px 16px",
+    background: "linear-gradient(180deg, #f5a84e, #b76123)",
+    color: "#24140a",
+    border: "1px solid #ffd19a",
+    padding: "9px 13px",
     borderRadius: "10px",
     cursor: "pointer",
     fontWeight: "bold",
+    boxShadow: "0 0 18px rgba(245, 168, 78, .35)",
   },
-  layout: {
-    display: "grid",
-    gridTemplateColumns: "1fr 320px 420px",
-    gap: "24px",
-    alignItems: "flex-start",
-  },
+  layout: { display: "grid", gridTemplateColumns: "1fr 320px 430px", gap: "24px", alignItems: "flex-start" },
   boardCard: {
-    background: "white",
+    background: "linear-gradient(180deg, rgba(44, 31, 23, .95), rgba(21, 15, 12, .96))",
     padding: "25px",
-    borderRadius: "18px",
-    boxShadow: "0 8px 22px rgba(0,0,0,0.08)",
+    borderRadius: "22px",
+    boxShadow: "0 18px 45px rgba(0,0,0,0.45), inset 0 0 0 1px rgba(255,220,160,.12)",
     textAlign: "center",
     overflowX: "auto",
   },
+  counter: { color: "#ffe4b5", marginTop: 0 },
+  caveFrame: {
+    display: "inline-block",
+    padding: "16px",
+    borderRadius: "22px",
+    background: "radial-gradient(circle, rgba(255,185,91,.13), rgba(0,0,0,.35) 70%)",
+    boxShadow: "inset 0 0 55px rgba(0,0,0,.75), 0 0 28px rgba(255,178,82,.12)",
+  },
+  boardWrap: {
+    position: "relative",
+    width: "fit-content",
+    overflow: "hidden",
+    borderRadius: "10px",
+  },
   grid: {
-    display: "grid",
-    gap: "5px",
-    justifyContent: "center",
-    marginTop: "20px",
+  display: "grid",
+  gap: "0px",
+  justifyContent: "center",
+  position: "relative",
+  zIndex: 1,
+  backgroundImage: "url('/textures/dirt.png')",
+  backgroundRepeat: "repeat",
+  backgroundSize: "70px 70px",
+},
+  lightOverlay: {
+    position: "absolute",
+    inset: 0,
+    pointerEvents: "none",
+    zIndex: 20,
+    transition: "background 0.28s ease",
   },
   cell: {
-    width: "70px",
-    height: "70px",
-    background: "#e5e7eb",
-    borderRadius: "10px",
-    position: "relative",
-    display: "flex",
-    justifyContent: "center",
-    alignItems: "center",
-    fontSize: "20px",
-  },
-  wall: {
-    background: "#111827",
-  },
-  diamond: {
-    position: "absolute",
-    top: "6px",
-    left: "6px",
-    fontSize: "16px",
-    fontWeight: "bold",
-  },
-  miner: {
-    fontSize: "34px",
-    zIndex: 2,
-  },
+  width: "70px",
+  height: "70px",
+  borderRadius: "0px",
+  position: "relative",
+  display: "flex",
+  justifyContent: "center",
+  alignItems: "center",
+  fontSize: "20px",
+},
+  cellShade: { position: "absolute", inset: 0, background: "radial-gradient(circle at 50% 45%, transparent 35%, rgba(0,0,0,.35) 100%)", zIndex: 1 },
+  hiddenMark: { zIndex: 2, color: "#f2c27b", fontWeight: "900", fontSize: "24px", textShadow: "0 0 12px rgba(255,190,100,.6)" },
+  diamond: { position: "absolute", zIndex: 5, top: "7px", left: "7px", fontSize: "18px", fontWeight: "bold", textShadow: "0 0 12px #67e8f9" },
+  gravel: { position: "absolute", zIndex: 5, top: "7px", right: "7px", fontSize: "18px", fontWeight: "bold" },
+ miner: {
+  width: "55px",
+  height: "55px",
+  objectFit: "contain",
+  position: "absolute",
+  zIndex: 20,
+  pointerEvents: "none",
+},
+  lightAura: { position: "absolute", inset: "-34px", borderRadius: "50%", background: "radial-gradient(circle, rgba(255, 207, 118, .38), rgba(255, 164, 66, .11) 40%, transparent 68%)", zIndex: 2, pointerEvents: "none", mixBlendMode: "screen" },
   panel: {
-    background: "white",
-    padding: "25px",
-    borderRadius: "18px",
-    boxShadow: "0 8px 22px rgba(0,0,0,0.08)",
+    background: "linear-gradient(180deg, rgba(48, 35, 27, .97), rgba(24, 18, 15, .97))",
+    color: "#f8ead2",
+    padding: "24px",
+    borderRadius: "20px",
+    boxShadow: "0 18px 45px rgba(0,0,0,0.38), inset 0 0 0 1px rgba(255,220,160,.11)",
   },
-  smallHelp: {
-    color: "#6b7280",
-    marginTop: "-8px",
-  },
-  paletteList: {
-    display: "grid",
-    gap: "12px",
-  },
-  dragBlock: {
-    width: "100%",
-    background: "#2563eb",
-    color: "white",
-    border: "none",
-    padding: "13px",
-    borderRadius: "14px",
-    cursor: "grab",
-    fontSize: "15px",
-    fontWeight: "bold",
-    textAlign: "left",
-    boxShadow: "0 5px 0 #1d4ed8",
-    touchAction: "none",
-  },
-  repeatDragBlock: {
-    background: "#f97316",
-    boxShadow: "0 5px 0 #c2410c",
-  },
-  dropZone: {
-    minHeight: "430px",
-    background: "#f9fafb",
-    border: "2px dashed #cbd5e1",
-    borderRadius: "16px",
-    padding: "16px",
-    marginBottom: "20px",
-  },
-  dropZoneActive: {
-    background: "#dbeafe",
-    borderColor: "#2563eb",
-  },
-  emptyProgram: {
-    color: "#6b7280",
-    textAlign: "center",
-    fontWeight: "bold",
-  },
-  programBlock: {
-    background: "#dbeafe",
-    color: "#1e40af",
-    padding: "10px 12px",
-    borderRadius: "12px",
-    marginBottom: "10px",
-    fontWeight: "bold",
-  },
-  pickupProgramBlock: {
-    background: "#dcfce7",
-    color: "#166534",
-  },
-  programRepeatBlock: {
-    background: "#fff7ed",
-    borderLeft: "7px solid #f97316",
-    borderRadius: "14px",
-    padding: "12px",
-    marginBottom: "12px",
-  },
-  repeatHeader: {
-    color: "#9a3412",
-    fontWeight: "bold",
-    marginBottom: "10px",
-  },
-  repeatInputInline: {
-    width: "60px",
-    padding: "4px",
-    borderRadius: "6px",
-    border: "1px solid #f97316",
-    fontWeight: "bold",
-    textAlign: "center",
-  },
-  repeatDropZone: {
-    minHeight: "70px",
-    background: "white",
-    border: "2px dashed #fdba74",
-    borderRadius: "12px",
-    padding: "12px",
-    marginLeft: "14px",
-  },
-  actions: {
-    display: "flex",
-    gap: "10px",
-    marginBottom: "20px",
-  },
-  runBtn: {
-    flex: 1,
-    background: "#16a34a",
-    color: "white",
-    border: "none",
-    padding: "12px",
-    borderRadius: "12px",
-    cursor: "pointer",
-    fontWeight: "bold",
-  },
-  clearBtn: {
-    flex: 1,
-    background: "#dc2626",
-    color: "white",
-    border: "none",
-    padding: "12px",
-    borderRadius: "12px",
-    cursor: "pointer",
-    fontWeight: "bold",
-  },
-  message: {
-    fontSize: "18px",
-    fontWeight: "bold",
-    marginTop: "20px",
-  },
-  backLink: {
-    color: "#2563eb",
-    fontWeight: "bold",
-  },
-  dragPreview: {
-    position: "fixed",
-    left: "20px",
-    bottom: "20px",
-    background: "#111827",
-    color: "white",
-    padding: "12px 16px",
-    borderRadius: "12px",
-    fontWeight: "bold",
-    pointerEvents: "none",
-    zIndex: 9999,
-  },
+  smallHelp: { color: "#bea98f", marginTop: "-8px" },
+  paletteList: { display: "grid", gap: "12px" },
+  dragBlock: { width: "100%", background: "linear-gradient(180deg, #47606e, #24343d)", color: "white", border: "1px solid rgba(255,255,255,.14)", padding: "13px", borderRadius: "14px", cursor: "grab", fontSize: "15px", fontWeight: "bold", textAlign: "left", boxShadow: "0 5px 0 #142027", touchAction: "none" },
+  repeatDragBlock: { background: "linear-gradient(180deg, #d9822b, #8f4319)", boxShadow: "0 5px 0 #5a260e" },
+  ifElseDragBlock: { background: "linear-gradient(180deg, #8b5cf6, #53328f)", boxShadow: "0 5px 0 #37215d" },
+  pickupDragBlock: { background: "linear-gradient(180deg, #22c7db, #116170)", boxShadow: "0 5px 0 #0b414b" },
+  shovelDragBlock: { background: "linear-gradient(180deg, #8f7b65, #554335)", boxShadow: "0 5px 0 #33281f" },
+  dropZone: { minHeight: "430px", background: "rgba(15, 11, 9, .72)", border: "2px dashed rgba(255, 206, 140, .32)", borderRadius: "16px", padding: "16px", marginBottom: "20px" },
+  dropZoneActive: { background: "rgba(255, 179, 80, .16)", borderColor: "#ffbd73" },
+  emptyProgram: { color: "#bda78f", textAlign: "center", fontWeight: "bold" },
+  programBlock: { background: "rgba(72, 93, 106, .9)", color: "#eef8ff", padding: "10px 12px", borderRadius: "12px", marginBottom: "10px", fontWeight: "bold", border: "1px solid rgba(255,255,255,.12)" },
+  pickupProgramBlock: { background: "rgba(16, 117, 127, .92)", color: "#e4fbff" },
+  shovelProgramBlock: { background: "rgba(94, 74, 58, .95)", color: "#fff1df" },
+  programRepeatBlock: { background: "rgba(105, 55, 21, .55)", borderLeft: "7px solid #e58a31", borderRadius: "14px", padding: "12px", marginBottom: "12px" },
+  programIfElseBlock: { background: "rgba(76, 45, 125, .55)", borderLeft: "7px solid #a78bfa", borderRadius: "14px", padding: "12px", marginBottom: "12px" },
+  repeatHeader: { color: "#ffd3a1", fontWeight: "bold", marginBottom: "10px" },
+  ifElseHeader: { display: "flex", alignItems: "center", gap: "8px", color: "#e9ddff", fontWeight: "bold", marginBottom: "10px", flexWrap: "wrap" },
+  branchLabel: { color: "#c4b5fd", fontWeight: "900", fontSize: "12px", margin: "10px 0 6px" },
+  repeatInputInline: { width: "60px", padding: "4px", borderRadius: "6px", border: "1px solid #ffbd73", background: "#1e1510", color: "#ffe6c8", fontWeight: "bold", textAlign: "center" },
+  inlineSelect: { marginLeft: "8px", padding: "5px 7px", borderRadius: "8px", border: "1px solid rgba(255,255,255,.2)", background: "#1b1411", color: "#ffe6c8", fontWeight: "bold" },
+  repeatDropZone: { minHeight: "70px", background: "rgba(7, 5, 4, .45)", border: "2px dashed rgba(255, 206, 140, .28)", borderRadius: "12px", padding: "12px", marginLeft: "12px" },
+  actions: { display: "flex", gap: "10px", marginBottom: "20px" },
+  runBtn: { flex: 1, background: "linear-gradient(180deg, #22c55e, #15803d)", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  clearBtn: { flex: 1, background: "linear-gradient(180deg, #ef4444, #991b1b)", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  message: { fontSize: "18px", fontWeight: "bold", marginTop: "20px", color: "#ffe0ad", minHeight: "26px" },
+  backLink: { color: "#ffd08a", fontWeight: "bold" },
+  dragPreview: { position: "fixed", left: "20px", bottom: "20px", background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", pointerEvents: "none", zIndex: 9999 },
 };
