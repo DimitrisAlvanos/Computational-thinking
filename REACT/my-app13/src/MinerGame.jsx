@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
-import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
+import {
+  DndContext,
+  DragOverlay,
+  useDraggable,
+  useDroppable,
+  pointerWithin,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -20,6 +29,14 @@ export default function MinerGame() {
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [activeDrag, setActiveDrag] = useState(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: {
+        distance: 6,
+      },
+    })
+  );
 
   const taskId = new URLSearchParams(window.location.search).get("taskId");
 
@@ -211,19 +228,20 @@ export default function MinerGame() {
     { type: "move", label: "Move", direction: "right", symbol: "➡️" },
     { type: "pickup", label: "Pick Up", symbol: "⛏️" },
     { type: "shovel", label: "Shovel", symbol: "🪏" },
-     ...(level >= 5 || customLevel
-    ? [
-        {
-          type: "ifelse",
-          label: "If / Else",
-          symbol: "🔀",
-          condition: "diamond",
-          thenBody: [],
-          elseBody: [],
-        },
-      ]
-    : []),
-    { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
+    ...(level >= 5 || customLevel
+      ? [
+          {
+            type: "ifelse",
+            label: "If / Else",
+            symbol: "🔀",
+            condition: "diamond",
+            thenBody: [],
+            elseBody: [],
+          },
+        ]
+      : []),
+    { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, timesMode: "number", timesVar: "counter", body: [] },
+    { type: "for", label: "Count With", symbol: "🔂", varName: "counter", start: 1, end: 4, step: 1, body: [] },
   ];
 
   useEffect(() => {
@@ -303,7 +321,7 @@ export default function MinerGame() {
   const makeBlock = (block) => ({
     ...block,
     id: crypto.randomUUID(),
-    body: block.type === "repeat" ? [] : undefined,
+    body: block.type === "repeat" || block.type === "for" ? [] : undefined,
     thenBody: block.type === "ifelse" ? [] : undefined,
     elseBody: block.type === "ifelse" ? [] : undefined,
   });
@@ -312,9 +330,9 @@ export default function MinerGame() {
     if (containerId === "program-root") return [...blocks, newBlock];
 
     return blocks.map((block) => {
-      if (block.type === "repeat") {
-        if (block.id === containerId) return { ...block, body: [...block.body, newBlock] };
-        return { ...block, body: addBlockToContainer(block.body, containerId, newBlock) };
+      if (block.type === "repeat" || block.type === "for") {
+        if (block.id === containerId) return { ...block, body: [...(block.body || []), newBlock] };
+        return { ...block, body: addBlockToContainer(block.body || [], containerId, newBlock) };
       }
 
       if (block.type === "ifelse") {
@@ -334,7 +352,7 @@ export default function MinerGame() {
   const updateBlockById = (blocks, blockId, updater) => {
     return blocks.map((block) => {
       if (block.id === blockId) return updater(block);
-      if (block.type === "repeat") return { ...block, body: updateBlockById(block.body, blockId, updater) };
+      if (block.type === "repeat" || block.type === "for") return { ...block, body: updateBlockById(block.body || [], blockId, updater) };
       if (block.type === "ifelse") {
         return {
           ...block,
@@ -346,8 +364,156 @@ export default function MinerGame() {
     });
   };
 
+  const removeBlockById = (blocks, blockId) => {
+    return blocks
+      .filter((block) => block.id !== blockId)
+      .map((block) => {
+        if (block.type === "repeat" || block.type === "for") {
+          return { ...block, body: removeBlockById(block.body || [], blockId) };
+        }
+
+        if (block.type === "ifelse") {
+          return {
+            ...block,
+            thenBody: removeBlockById(block.thenBody || [], blockId),
+            elseBody: removeBlockById(block.elseBody || [], blockId),
+          };
+        }
+
+        return block;
+      });
+  };
+
+  const findBlockById = (blocks, blockId) => {
+    for (const block of blocks) {
+      if (block.id === blockId) return block;
+
+      if (block.type === "repeat" || block.type === "for") {
+        const found = findBlockById(block.body || [], blockId);
+        if (found) return found;
+      }
+
+      if (block.type === "ifelse") {
+        const foundThen = findBlockById(block.thenBody || [], blockId);
+        if (foundThen) return foundThen;
+
+        const foundElse = findBlockById(block.elseBody || [], blockId);
+        if (foundElse) return foundElse;
+      }
+    }
+
+    return null;
+  };
+
+  const findBlockLocation = (blocks, blockId, containerId = "program-root") => {
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index];
+
+      if (block.id === blockId) {
+        return { containerId, index };
+      }
+
+      if (block.type === "repeat" || block.type === "for") {
+        const found = findBlockLocation(block.body || [], blockId, block.id);
+        if (found) return found;
+      }
+
+      if (block.type === "ifelse") {
+        const foundThen = findBlockLocation(block.thenBody || [], blockId, `${block.id}:then`);
+        if (foundThen) return foundThen;
+
+        const foundElse = findBlockLocation(block.elseBody || [], blockId, `${block.id}:else`);
+        if (foundElse) return foundElse;
+      }
+    }
+
+    return null;
+  };
+
+  const insertBlockInContainer = (blocks, containerId, newBlock, insertIndex = null) => {
+    if (containerId === "program-root") {
+      const copy = [...blocks];
+      const safeIndex = insertIndex === null ? copy.length : Math.max(0, Math.min(insertIndex, copy.length));
+      copy.splice(safeIndex, 0, newBlock);
+      return copy;
+    }
+
+    return blocks.map((block) => {
+      if (block.type === "repeat" || block.type === "for") {
+        if (block.id === containerId) {
+          const body = [...(block.body || [])];
+          const safeIndex = insertIndex === null ? body.length : Math.max(0, Math.min(insertIndex, body.length));
+          body.splice(safeIndex, 0, newBlock);
+          return { ...block, body };
+        }
+
+        return {
+          ...block,
+          body: insertBlockInContainer(block.body || [], containerId, newBlock, insertIndex),
+        };
+      }
+
+      if (block.type === "ifelse") {
+        if (containerId === `${block.id}:then`) {
+          const thenBody = [...(block.thenBody || [])];
+          const safeIndex = insertIndex === null ? thenBody.length : Math.max(0, Math.min(insertIndex, thenBody.length));
+          thenBody.splice(safeIndex, 0, newBlock);
+          return { ...block, thenBody };
+        }
+
+        if (containerId === `${block.id}:else`) {
+          const elseBody = [...(block.elseBody || [])];
+          const safeIndex = insertIndex === null ? elseBody.length : Math.max(0, Math.min(insertIndex, elseBody.length));
+          elseBody.splice(safeIndex, 0, newBlock);
+          return { ...block, elseBody };
+        }
+
+        return {
+          ...block,
+          thenBody: insertBlockInContainer(block.thenBody || [], containerId, newBlock, insertIndex),
+          elseBody: insertBlockInContainer(block.elseBody || [], containerId, newBlock, insertIndex),
+        };
+      }
+
+      return block;
+    });
+  };
+
+  const moveBlockBeforeTarget = (blocks, draggedBlockId, targetBlockId) => {
+    if (draggedBlockId === targetBlockId) return blocks;
+
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock) return blocks;
+
+    const withoutDragged = removeBlockById(blocks, draggedBlockId);
+    const targetLocation = findBlockLocation(withoutDragged, targetBlockId);
+    if (!targetLocation) return blocks;
+
+    return insertBlockInContainer(withoutDragged, targetLocation.containerId, draggedBlock, targetLocation.index);
+  };
+
+  const moveBlockToContainerEnd = (blocks, draggedBlockId, containerId) => {
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock) return blocks;
+
+    if (containerId === draggedBlockId || containerId.startsWith(`${draggedBlockId}:`)) {
+      return blocks;
+    }
+
+    const withoutDragged = removeBlockById(blocks, draggedBlockId);
+    return insertBlockInContainer(withoutDragged, containerId, draggedBlock);
+  };
+
   const updateRepeatTimes = (blocks, blockId, value) => {
-    return updateBlockById(blocks, blockId, (block) => ({ ...block, times: Math.max(Number(value), 1) }));
+    return updateBlockById(blocks, blockId, (block) => ({ ...block, times: Math.max(Number(value), 1), timesMode: "number" }));
+  };
+
+  const updateRepeatMode = (blocks, blockId, value) => {
+    return updateBlockById(blocks, blockId, (block) => ({ ...block, timesMode: value }));
+  };
+
+  const updateRepeatVar = (blocks, blockId, value) => {
+    return updateBlockById(blocks, blockId, (block) => ({ ...block, timesVar: value }));
   };
 
   const updateMoveDirection = (blocks, blockId, value) => {
@@ -362,14 +528,55 @@ export default function MinerGame() {
     return updateBlockById(blocks, blockId, (block) => ({ ...block, condition: value }));
   };
 
+  const updateForBlock = (blocks, blockId, field, value) => {
+    return updateBlockById(blocks, blockId, (block) => ({
+      ...block,
+      [field]: field === "varName" ? value : Number(value),
+    }));
+  };
+
   const handleDragStart = (event) => setActiveDrag(event.active.data.current);
 
   const handleDragEnd = (event) => {
     const { active, over } = event;
     setActiveDrag(null);
-    if (!over) return;
+
     const draggedBlock = active.data.current;
     if (!draggedBlock) return;
+
+    if (draggedBlock.from === "program") {
+      if (!over || over.id === "trash-zone") {
+        setProgram((prev) => removeBlockById(prev, draggedBlock.blockId));
+        setMessage("🗑 Block removed.");
+        return;
+      }
+
+      if (over.data.current?.type === "program-block") {
+        setProgram((prev) => moveBlockBeforeTarget(prev, draggedBlock.blockId, over.data.current.blockId));
+        setMessage("");
+        return;
+      }
+
+      if (over.data.current?.containerId) {
+        setProgram((prev) => moveBlockToContainerEnd(prev, draggedBlock.blockId, over.data.current.containerId));
+        setMessage("");
+      }
+
+      return;
+    }
+
+    if (!over || over.id === "trash-zone") return;
+
+    if (over.data.current?.type === "program-block") {
+      setProgram((prev) => {
+        const targetLocation = findBlockLocation(prev, over.data.current.blockId);
+        if (!targetLocation) return prev;
+        return insertBlockInContainer(prev, targetLocation.containerId, makeBlock(draggedBlock), targetLocation.index);
+      });
+      setMessage("");
+      return;
+    }
+
     setProgram((prev) => addBlockToContainer(prev, over.id, makeBlock(draggedBlock)));
     setMessage("");
   };
@@ -486,14 +693,33 @@ export default function MinerGame() {
     setCollected(0);
     revealCell(current);
 
-    const executeBlocks = async (blocks) => {
+    const executeBlocks = async (blocks, variables = {}) => {
       for (const cmd of blocks) {
         await wait(430);
         commandsUsed += 1;
 
+        if (cmd.type === "for") {
+          const step = Number(cmd.step) || 1;
+          const start = Number(cmd.start);
+          const end = Number(cmd.end);
+
+          for (let value = start; step > 0 ? value <= end : value >= end; value += step) {
+            const result = await executeBlocks(cmd.body || [], {
+              ...variables,
+              [cmd.varName || "counter"]: value,
+            });
+            if (!result.ok || result.completed) return result;
+          }
+          continue;
+        }
+
         if (cmd.type === "repeat") {
-          for (let i = 0; i < cmd.times; i++) {
-            const result = await executeBlocks(cmd.body);
+          const repeatTimes = cmd.timesMode === "variable"
+            ? Math.max(Number(variables[cmd.timesVar || "counter"] || 0), 0)
+            : Math.max(Number(cmd.times || 1), 1);
+
+          for (let i = 0; i < repeatTimes; i++) {
+            const result = await executeBlocks(cmd.body || [], variables);
             if (!result.ok || result.completed) return result;
           }
           continue;
@@ -503,7 +729,7 @@ export default function MinerGame() {
           const currentType = getCellCondition(current, diamonds, gravel, hiddenItems, revealed, clearedHidden);
           const branch = currentType === cmd.condition ? cmd.thenBody : cmd.elseBody;
           setMessage(`🔀 Found ${currentType}. Running ${currentType === cmd.condition ? "IF" : "ELSE"} branch.`);
-          const result = await executeBlocks(branch);
+          const result = await executeBlocks(branch || [], variables);
           if (!result.ok || result.completed) return result;
           continue;
         }
@@ -595,7 +821,12 @@ export default function MinerGame() {
   const getRemainingGravelAt = (x, y) => remainingGravel[`${x}-${y}`] || 0;
 
   return (
-    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext
+      sensors={sensors}
+      collisionDetection={pointerWithin}
+      onDragStart={handleDragStart}
+      onDragEnd={handleDragEnd}
+    >
       <style>{caveCss}</style>
       <div style={styles.page}>
         <div style={styles.header}>
@@ -634,45 +865,39 @@ export default function MinerGame() {
                   }}
                 >
                   {currentLevel.map.map((row, y) =>
-                  row.map((cell, x) => {
-                    const key = `${x}-${y}`;
-                    const diamonds = getRemainingDiamondsAt(x, y);
-                    const gravelCount = getRemainingGravelAt(x, y);
-                    const hiddenType = currentLevel.hiddenItems?.[key];
-                    const isRevealed = revealedHiddenItems[key];
-                    const isCleared = clearedHiddenItems[key];
-                    const hasMiner = miner.x === x && miner.y === y;
-                    const hasDust = dustCells[key];
-                    const isDigging = diggingCell === key;
+                    row.map((cell, x) => {
+                      const key = `${x}-${y}`;
+                      const diamonds = getRemainingDiamondsAt(x, y);
+                      const gravelCount = getRemainingGravelAt(x, y);
+                      const hiddenType = currentLevel.hiddenItems?.[key];
+                      const isRevealed = revealedHiddenItems[key];
+                      const isCleared = clearedHiddenItems[key];
+                      const hasMiner = miner.x === x && miner.y === y;
+                      const hasDust = dustCells[key];
+                      const isDigging = diggingCell === key;
 
-                    return (
-                      <div
-                        key={key}
-                        className={`cave-cell ${cell === 1 ? "rock-wall" : "floor-tile"} ${hiddenType && !isCleared ? "hidden-dirt" : ""} ${isDigging ? "digging" : ""}`}
-                        style={styles.cell}
-                      >
-                        {cell !== 1 && <span style={styles.cellShade} />}
+                      return (
+                        <div
+                          key={key}
+                          className={`cave-cell ${cell === 1 ? "rock-wall" : "floor-tile"} ${hiddenType && !isCleared ? "hidden-dirt" : ""} ${isDigging ? "digging" : ""}`}
+                          style={styles.cell}
+                        >
+                          {cell !== 1 && <span style={styles.cellShade} />}
 
-                        {hiddenType && !isCleared && !isRevealed && <span style={styles.hiddenMark}>?</span>}
-                        {hiddenType && !isCleared && isRevealed && (
-                          <span style={hiddenType === "diamond" ? styles.diamond : styles.gravel}>
-                            {hiddenType === "diamond" ? "💎" : "🪨"}
-                          </span>
-                        )}
-                        {!hiddenType && diamonds > 0 && <span style={styles.diamond}>💎x{diamonds}</span>}
-                        {!hiddenType && gravelCount > 0 && <span style={styles.gravel}>🪨x{gravelCount}</span>}
-                        {hasDust && <span className="dust-cloud">☁️</span>}
-                        {hasMiner && (
-  <img
-    src="/sprites/miner.png"
-    alt="miner"
-    style={styles.miner}
-  />
-)}
-                        {hasMiner && <span style={styles.lightAura} />}
-                      </div>
-                    );
-                  })
+                          {hiddenType && !isCleared && !isRevealed && <span style={styles.hiddenMark}>?</span>}
+                          {hiddenType && !isCleared && isRevealed && (
+                            <span style={hiddenType === "diamond" ? styles.diamond : styles.gravel}>
+                              {hiddenType === "diamond" ? "💎" : "🪨"}
+                            </span>
+                          )}
+                          {!hiddenType && diamonds > 0 && <span style={styles.diamond}>💎x{diamonds}</span>}
+                          {!hiddenType && gravelCount > 0 && <span style={styles.gravel}>🪨x{gravelCount}</span>}
+                          {hasDust && <span className="dust-cloud">☁️</span>}
+                          {hasMiner && <img src="/sprites/miner.png" alt="miner" style={styles.miner} />}
+                          {hasMiner && <span style={styles.lightAura} />}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
 
@@ -684,7 +909,7 @@ export default function MinerGame() {
                       transparent 0px,
                       transparent 95px,
                       rgba(0, 0, 0, 0.42) 145px,
-                      rgba(0, 0, 0, 0.7) 245px   
+                      rgba(0, 0, 0, 0.7) 245px
                     )`,
                   }}
                 />
@@ -715,13 +940,18 @@ export default function MinerGame() {
                     block={block}
                     setProgram={setProgram}
                     updateRepeatTimes={updateRepeatTimes}
+                    updateRepeatMode={updateRepeatMode}
+                    updateRepeatVar={updateRepeatVar}
                     updateMoveDirection={updateMoveDirection}
                     updateIfElseCondition={updateIfElseCondition}
+                    updateForBlock={updateForBlock}
                     directionOptions={directionOptions}
                   />
                 ))
               )}
             </DroppableArea>
+
+            <TrashZone />
 
             <div style={styles.actions}>
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
@@ -732,41 +962,215 @@ export default function MinerGame() {
         </div>
       </div>
 
-      {activeDrag && <div style={styles.dragPreview}>{activeDrag.symbol} {activeDrag.label}</div>}
+      <DragOverlay>
+        {activeDrag ? (
+          <div style={styles.dragOverlayBlock}>
+            {activeDrag.symbol || (activeDrag.type === "move" ? "🚶" : "⬚")} {activeDrag.label || activeDrag.type}
+          </div>
+        ) : null}
+      </DragOverlay>
     </DndContext>
   );
 }
 
 function DraggablePaletteBlock({ id, block }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id, data: block });
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id,
+    data: { ...block, from: "palette" },
+  });
 
   const style = {
     ...styles.dragBlock,
     ...(block.type === "repeat" ? styles.repeatDragBlock : {}),
+    ...(block.type === "for" ? styles.forDragBlock : {}),
     ...(block.type === "ifelse" ? styles.ifElseDragBlock : {}),
     ...(block.type === "pickup" ? styles.pickupDragBlock : {}),
     ...(block.type === "shovel" ? styles.shovelDragBlock : {}),
-    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
-    opacity: isDragging ? 0.45 : 1,
+    opacity: isDragging ? 0.35 : 1,
   };
 
   return <button ref={setNodeRef} style={style} {...listeners} {...attributes}>{block.symbol} {block.label}</button>;
 }
 
 function DroppableArea({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({
+    id,
+    data: {
+      containerId: id,
+    },
+  });
   return <div ref={setNodeRef} style={{ ...styles.dropZone, ...(isOver ? styles.dropZoneActive : {}) }}>{children}</div>;
 }
 
-function ProgramBlock({ block, setProgram, updateRepeatTimes, updateMoveDirection, updateIfElseCondition, directionOptions }) {
-  const commonProps = { setProgram, updateRepeatTimes, updateMoveDirection, updateIfElseCondition, directionOptions };
+function TrashZone() {
+  const { setNodeRef, isOver } = useDroppable({ id: "trash-zone" });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        ...styles.trashZone,
+        ...(isOver ? styles.trashZoneActive : {}),
+      }}
+    >
+      🗑 Drag a program block here, or drag it outside the program, to remove it.
+    </div>
+  );
+}
+
+function ProgramBlock({
+  block,
+  setProgram,
+  updateRepeatTimes,
+  updateRepeatMode,
+  updateRepeatVar,
+  updateMoveDirection,
+  updateIfElseCondition,
+  updateForBlock,
+  directionOptions,
+}) {
+  const commonProps = {
+    setProgram,
+    updateRepeatTimes,
+    updateRepeatMode,
+    updateRepeatVar,
+    updateMoveDirection,
+    updateIfElseCondition,
+    updateForBlock,
+    directionOptions,
+  };
+
+  const {
+    attributes,
+    listeners,
+    setNodeRef: setDraggableRef,
+    isDragging,
+  } = useDraggable({
+    id: `program-${block.id}`,
+    data: {
+      ...block,
+      from: "program",
+      blockId: block.id,
+    },
+  });
+
+  const { setNodeRef: setDroppableRef, isOver } = useDroppable({
+    id: `program-drop-${block.id}`,
+    data: {
+      type: "program-block",
+      blockId: block.id,
+    },
+  });
+
+  const setBlockRefs = (node) => {
+    setDraggableRef(node);
+    setDroppableRef(node);
+  };
+
+  const dragStyle = {
+    opacity: isDragging ? 0.35 : 1,
+    outline: isOver ? "2px solid #ffbd73" : "none",
+    boxShadow: isOver ? "0 0 0 4px rgba(255,189,115,.18)" : undefined,
+  };
+
+  const dragHandle = (
+    <span style={styles.dragHandle} title="Drag block" {...listeners} {...attributes}>
+      ☰
+    </span>
+  );
 
   if (block.type === "repeat") {
+    const timesMode = block.timesMode || "number";
+
     return (
-      <div style={styles.programRepeatBlock}>
-        <div style={styles.repeatHeader}>🔁 Repeat <input type="number" min="1" value={block.times} onChange={(e) => setProgram((prev) => updateRepeatTimes(prev, block.id, e.target.value))} style={styles.repeatInputInline} /> times</div>
+      <div ref={setBlockRefs} style={{ ...styles.programRepeatBlock, ...dragStyle }}>
+        <div style={styles.repeatHeader}>
+          {dragHandle}
+          🔁 Repeat
+          <select
+            value={timesMode}
+            onChange={(e) => setProgram((prev) => updateRepeatMode(prev, block.id, e.target.value))}
+            style={styles.inlineSelect}
+          >
+            <option value="number">number</option>
+            <option value="variable">variable</option>
+          </select>
+          {timesMode === "variable" ? (
+            <select
+              value={block.timesVar || "counter"}
+              onChange={(e) => setProgram((prev) => updateRepeatVar(prev, block.id, e.target.value))}
+              style={styles.inlineSelect}
+            >
+              <option value="counter">counter</option>
+              <option value="count">count</option>
+              <option value="i">i</option>
+            </select>
+          ) : (
+            <input
+              type="number"
+              min="1"
+              value={block.times}
+              onChange={(e) => setProgram((prev) => updateRepeatTimes(prev, block.id, e.target.value))}
+              style={styles.repeatInputInline}
+            />
+          )}
+          times
+        </div>
         <RepeatDropZone id={block.id}>
-          {block.body.length === 0 ? <p style={styles.emptyProgram}>Drop blocks inside repeat.</p> : block.body.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)}
+          {block.body.length === 0 ? (
+            <p style={styles.emptyProgram}>Drop blocks inside repeat.</p>
+          ) : (
+            block.body.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)
+          )}
+        </RepeatDropZone>
+      </div>
+    );
+  }
+
+  if (block.type === "for") {
+    return (
+      <div ref={setBlockRefs} style={{ ...styles.programForBlock, ...dragStyle }}>
+        <div style={styles.forHeader}>
+          {dragHandle}
+          🔂 count with
+          <select
+            value={block.varName || "counter"}
+            onChange={(e) => setProgram((prev) => updateForBlock(prev, block.id, "varName", e.target.value))}
+            style={styles.inlineSelect}
+          >
+            <option value="counter">counter</option>
+            <option value="count">count</option>
+            <option value="i">i</option>
+          </select>
+          from
+          <input
+            type="number"
+            value={block.start}
+            onChange={(e) => setProgram((prev) => updateForBlock(prev, block.id, "start", e.target.value))}
+            style={styles.forInputInline}
+          />
+          to
+          <input
+            type="number"
+            value={block.end}
+            onChange={(e) => setProgram((prev) => updateForBlock(prev, block.id, "end", e.target.value))}
+            style={styles.forInputInline}
+          />
+          by
+          <input
+            type="number"
+            value={block.step}
+            onChange={(e) => setProgram((prev) => updateForBlock(prev, block.id, "step", e.target.value))}
+            style={styles.forInputInline}
+          />
+        </div>
+        <div style={styles.branchLabel}>DO</div>
+        <RepeatDropZone id={block.id}>
+          {block.body.length === 0 ? (
+            <p style={styles.emptyProgram}>Drop blocks inside count loop.</p>
+          ) : (
+            block.body.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)
+          )}
         </RepeatDropZone>
       </div>
     );
@@ -774,21 +1178,34 @@ function ProgramBlock({ block, setProgram, updateRepeatTimes, updateMoveDirectio
 
   if (block.type === "ifelse") {
     return (
-      <div style={styles.programIfElseBlock}>
+      <div ref={setBlockRefs} style={{ ...styles.programIfElseBlock, ...dragStyle }}>
         <div style={styles.ifElseHeader}>
+          {dragHandle}
           🔀 If current block is
-          <select value={block.condition} onChange={(e) => setProgram((prev) => updateIfElseCondition(prev, block.id, e.target.value))} style={styles.inlineSelect}>
+          <select
+            value={block.condition}
+            onChange={(e) => setProgram((prev) => updateIfElseCondition(prev, block.id, e.target.value))}
+            style={styles.inlineSelect}
+          >
             <option value="diamond">diamond 💎</option>
             <option value="gravel">gravel 🪨</option>
           </select>
         </div>
         <div style={styles.branchLabel}>IF</div>
         <RepeatDropZone id={`${block.id}:then`}>
-          {block.thenBody.length === 0 ? <p style={styles.emptyProgram}>Drop IF blocks here.</p> : block.thenBody.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)}
+          {block.thenBody.length === 0 ? (
+            <p style={styles.emptyProgram}>Drop IF blocks here.</p>
+          ) : (
+            block.thenBody.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)
+          )}
         </RepeatDropZone>
         <div style={styles.branchLabel}>ELSE</div>
         <RepeatDropZone id={`${block.id}:else`}>
-          {block.elseBody.length === 0 ? <p style={styles.emptyProgram}>Drop ELSE blocks here.</p> : block.elseBody.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)}
+          {block.elseBody.length === 0 ? (
+            <p style={styles.emptyProgram}>Drop ELSE blocks here.</p>
+          ) : (
+            block.elseBody.map((inner) => <ProgramBlock key={inner.id} block={inner} {...commonProps} />)
+          )}
         </RepeatDropZone>
       </div>
     );
@@ -796,20 +1213,45 @@ function ProgramBlock({ block, setProgram, updateRepeatTimes, updateMoveDirectio
 
   if (block.type === "move") {
     return (
-      <div style={styles.programBlock}>
+      <div ref={setBlockRefs} style={{ ...styles.programBlock, ...dragStyle }}>
+        {dragHandle}
         🚶 Move
-        <select value={block.direction} onChange={(e) => setProgram((prev) => updateMoveDirection(prev, block.id, e.target.value))} style={styles.inlineSelect}>
-          {Object.entries(directionOptions).map(([value, dir]) => <option key={value} value={value}>{dir.symbol} {dir.label}</option>)}
+        <select
+          value={block.direction}
+          onChange={(e) => setProgram((prev) => updateMoveDirection(prev, block.id, e.target.value))}
+          style={styles.inlineSelect}
+        >
+          {Object.entries(directionOptions).map(([value, dir]) => (
+            <option key={value} value={value}>{dir.symbol} {dir.label}</option>
+          ))}
         </select>
       </div>
     );
   }
 
-  return <div style={{ ...styles.programBlock, ...(block.type === "pickup" ? styles.pickupProgramBlock : {}), ...(block.type === "shovel" ? styles.shovelProgramBlock : {}) }}>{block.symbol} {block.label}</div>;
+  return (
+    <div
+      ref={setBlockRefs}
+      style={{
+        ...styles.programBlock,
+        ...(block.type === "pickup" ? styles.pickupProgramBlock : {}),
+        ...(block.type === "shovel" ? styles.shovelProgramBlock : {}),
+        ...dragStyle,
+      }}
+    >
+      {dragHandle}
+      {block.symbol} {block.label}
+    </div>
+  );
 }
 
 function RepeatDropZone({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({
+    id,
+    data: {
+      containerId: id,
+    },
+  });
   return <div ref={setNodeRef} style={{ ...styles.repeatDropZone, ...(isOver ? styles.dropZoneActive : {}) }}>{children}</div>;
 }
 
@@ -934,15 +1376,15 @@ const styles = {
     borderRadius: "10px",
   },
   grid: {
-  display: "grid",
-  gap: "0px",
-  justifyContent: "center",
-  position: "relative",
-  zIndex: 1,
-  backgroundImage: "url('/textures/dirt.png')",
-  backgroundRepeat: "repeat",
-  backgroundSize: "70px 70px",
-},
+    display: "grid",
+    gap: "0px",
+    justifyContent: "center",
+    position: "relative",
+    zIndex: 1,
+    backgroundImage: "url('/textures/dirt.png')",
+    backgroundRepeat: "repeat",
+    backgroundSize: "70px 70px",
+  },
   lightOverlay: {
     position: "absolute",
     inset: 0,
@@ -951,27 +1393,27 @@ const styles = {
     transition: "background 0.28s ease",
   },
   cell: {
-  width: "70px",
-  height: "70px",
-  borderRadius: "0px",
-  position: "relative",
-  display: "flex",
-  justifyContent: "center",
-  alignItems: "center",
-  fontSize: "20px",
-},
+    width: "70px",
+    height: "70px",
+    borderRadius: "0px",
+    position: "relative",
+    display: "flex",
+    justifyContent: "center",
+    alignItems: "center",
+    fontSize: "20px",
+  },
   cellShade: { position: "absolute", inset: 0, background: "radial-gradient(circle at 50% 45%, transparent 35%, rgba(0,0,0,.35) 100%)", zIndex: 1 },
   hiddenMark: { zIndex: 2, color: "#f2c27b", fontWeight: "900", fontSize: "24px", textShadow: "0 0 12px rgba(255,190,100,.6)" },
   diamond: { position: "absolute", zIndex: 5, top: "7px", left: "7px", fontSize: "18px", fontWeight: "bold", textShadow: "0 0 12px #67e8f9" },
   gravel: { position: "absolute", zIndex: 5, top: "7px", right: "7px", fontSize: "18px", fontWeight: "bold" },
- miner: {
-  width: "55px",
-  height: "55px",
-  objectFit: "contain",
-  position: "absolute",
-  zIndex: 20,
-  pointerEvents: "none",
-},
+  miner: {
+    width: "55px",
+    height: "55px",
+    objectFit: "contain",
+    position: "absolute",
+    zIndex: 20,
+    pointerEvents: "none",
+  },
   lightAura: { position: "absolute", inset: "-34px", borderRadius: "50%", background: "radial-gradient(circle, rgba(255, 207, 118, .38), rgba(255, 164, 66, .11) 40%, transparent 68%)", zIndex: 2, pointerEvents: "none", mixBlendMode: "screen" },
   panel: {
     background: "linear-gradient(180deg, rgba(48, 35, 27, .97), rgba(24, 18, 15, .97))",
@@ -984,6 +1426,7 @@ const styles = {
   paletteList: { display: "grid", gap: "12px" },
   dragBlock: { width: "100%", background: "linear-gradient(180deg, #47606e, #24343d)", color: "white", border: "1px solid rgba(255,255,255,.14)", padding: "13px", borderRadius: "14px", cursor: "grab", fontSize: "15px", fontWeight: "bold", textAlign: "left", boxShadow: "0 5px 0 #142027", touchAction: "none" },
   repeatDragBlock: { background: "linear-gradient(180deg, #d9822b, #8f4319)", boxShadow: "0 5px 0 #5a260e" },
+  forDragBlock: { background: "linear-gradient(180deg, #ec4899, #be185d)", boxShadow: "0 5px 0 #831843" },
   ifElseDragBlock: { background: "linear-gradient(180deg, #8b5cf6, #53328f)", boxShadow: "0 5px 0 #37215d" },
   pickupDragBlock: { background: "linear-gradient(180deg, #22c7db, #116170)", boxShadow: "0 5px 0 #0b414b" },
   shovelDragBlock: { background: "linear-gradient(180deg, #8f7b65, #554335)", boxShadow: "0 5px 0 #33281f" },
@@ -994,17 +1437,60 @@ const styles = {
   pickupProgramBlock: { background: "rgba(16, 117, 127, .92)", color: "#e4fbff" },
   shovelProgramBlock: { background: "rgba(94, 74, 58, .95)", color: "#fff1df" },
   programRepeatBlock: { background: "rgba(105, 55, 21, .55)", borderLeft: "7px solid #e58a31", borderRadius: "14px", padding: "12px", marginBottom: "12px" },
+  programForBlock: { background: "rgba(190, 24, 93, .62)", borderLeft: "7px solid #ec4899", borderRadius: "14px", padding: "12px", marginBottom: "12px" },
   programIfElseBlock: { background: "rgba(76, 45, 125, .55)", borderLeft: "7px solid #a78bfa", borderRadius: "14px", padding: "12px", marginBottom: "12px" },
-  repeatHeader: { color: "#ffd3a1", fontWeight: "bold", marginBottom: "10px" },
+  repeatHeader: { display: "flex", alignItems: "center", gap: "8px", color: "#ffd3a1", fontWeight: "bold", marginBottom: "10px", flexWrap: "wrap" },
+  forHeader: { display: "flex", alignItems: "center", gap: "8px", color: "#ffe4f1", fontWeight: "bold", marginBottom: "10px", flexWrap: "wrap" },
   ifElseHeader: { display: "flex", alignItems: "center", gap: "8px", color: "#e9ddff", fontWeight: "bold", marginBottom: "10px", flexWrap: "wrap" },
   branchLabel: { color: "#c4b5fd", fontWeight: "900", fontSize: "12px", margin: "10px 0 6px" },
   repeatInputInline: { width: "60px", padding: "4px", borderRadius: "6px", border: "1px solid #ffbd73", background: "#1e1510", color: "#ffe6c8", fontWeight: "bold", textAlign: "center" },
+  forInputInline: { width: "55px", padding: "4px", borderRadius: "6px", border: "1px solid #f9a8d4", background: "#1e1018", color: "#ffe4f1", fontWeight: "bold", textAlign: "center" },
   inlineSelect: { marginLeft: "8px", padding: "5px 7px", borderRadius: "8px", border: "1px solid rgba(255,255,255,.2)", background: "#1b1411", color: "#ffe6c8", fontWeight: "bold" },
   repeatDropZone: { minHeight: "70px", background: "rgba(7, 5, 4, .45)", border: "2px dashed rgba(255, 206, 140, .28)", borderRadius: "12px", padding: "12px", marginLeft: "12px" },
+  dragHandle: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "24px",
+    height: "24px",
+    marginRight: "8px",
+    borderRadius: "7px",
+    background: "rgba(255,255,255,.14)",
+    cursor: "grab",
+    userSelect: "none",
+    touchAction: "none",
+  },
+  trashZone: {
+    marginTop: "-8px",
+    marginBottom: "18px",
+    padding: "13px",
+    borderRadius: "14px",
+    border: "2px dashed rgba(239,68,68,.55)",
+    background: "rgba(80, 20, 20, .35)",
+    color: "#fecaca",
+    textAlign: "center",
+    fontWeight: "bold",
+    fontSize: "14px",
+  },
+  trashZoneActive: {
+    background: "rgba(239, 68, 68, .35)",
+    borderColor: "#ef4444",
+    color: "#fff",
+  },
   actions: { display: "flex", gap: "10px", marginBottom: "20px" },
   runBtn: { flex: 1, background: "linear-gradient(180deg, #22c55e, #15803d)", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
   clearBtn: { flex: 1, background: "linear-gradient(180deg, #ef4444, #991b1b)", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
   message: { fontSize: "18px", fontWeight: "bold", marginTop: "20px", color: "#ffe0ad", minHeight: "26px" },
   backLink: { color: "#ffd08a", fontWeight: "bold" },
-  dragPreview: { position: "fixed", left: "20px", bottom: "20px", background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", pointerEvents: "none", zIndex: 9999 },
+  dragOverlayBlock: {
+    background: "#111827",
+    color: "white",
+    padding: "12px 16px",
+    borderRadius: "12px",
+    fontWeight: "bold",
+    boxShadow: "0 12px 30px rgba(0,0,0,.45)",
+    pointerEvents: "none",
+    maxWidth: "260px",
+    whiteSpace: "nowrap",
+  },
 };
