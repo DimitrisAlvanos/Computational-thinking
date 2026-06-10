@@ -1,8 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
-import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
-const DEV_UNLOCK_ALL = false;
+import {
+  DndContext,
+  DragOverlay,
+  useDraggable,
+  useDroppable,
+  pointerWithin,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+const DEV_UNLOCK_ALL = true;
 const CANVAS_SIZE = 700;
 const STEP = 50;
 const STORAGE_KEY = "artistUnlockedLevel";
@@ -171,11 +180,66 @@ const BASE_BLOCKS = [
   { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
 ];
 
+const COLOR_MAP = {
+  black: "#000000",
+  red: "#ef4444",
+  blue: "#2563eb",
+  green: "#16a34a",
+  purple: "#7c3aed",
+  orange: "#f59e0b",
+};
+
+const toArtistColor = (color) => COLOR_MAP[String(color || "").toLowerCase()] || color || "#ef4444";
+const toCanvasPoint = (point) => 100 + Number(point || 0) * STEP;
+const angleFromLine = (line) => {
+  const dx = Number(line.x2) - Number(line.x1);
+  const dy = Number(line.y2) - Number(line.y1);
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 0 : 180;
+  return dy >= 0 ? 90 : -90;
+};
+
+const buildCustomArtistLevels = (game) => {
+  const custom = [];
+  const source = game?.artistLevels || {};
+  const optimal = game?.optimalBlocks || {};
+
+  for (let i = 1; i <= 10; i++) {
+    const raw = source[String(i)] || source[i] || {};
+    const rawLines = raw.targetLines || raw.lines || [];
+    const firstLine = rawLines[0] || { x1: 0, y1: 0, x2: 1, y2: 0 };
+    const target = rawLines.map((line) => ({
+      x1: toCanvasPoint(line.x1),
+      y1: toCanvasPoint(line.y1),
+      x2: toCanvasPoint(line.x2),
+      y2: toCanvasPoint(line.y2),
+      color: toArtistColor(line.color),
+    }));
+
+    custom.push({
+      id: i,
+      title: `${game?.title || "Custom Artist Game"} - Level ${i}`,
+      goal: "Draw the custom target shown in the preview.",
+      start: {
+        x: toCanvasPoint(firstLine.x1),
+        y: toCanvasPoint(firstLine.y1),
+        angle: angleFromLine(firstLine),
+      },
+      maxExpanded: Number(optimal[String(i)] || optimal[i] || 10),
+      allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
+      target,
+    });
+  }
+
+  return custom;
+};
+
 export default function ArtistGame() {
   const canvasRef = useRef(null);
   const previewRef = useRef(null);
 
-  const taskId = new URLSearchParams(window.location.search).get("taskId");
+  const searchParams = new URLSearchParams(window.location.search);
+  const taskId = searchParams.get("taskId");
+  const customGameIdFromUrl = searchParams.get("customGameId");
 
   const [currentLevelIndex, setCurrentLevelIndex] = useState(0);
   const [unlockedLevel, setUnlockedLevel] = useState(() => {
@@ -186,8 +250,56 @@ export default function ArtistGame() {
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [activeDrag, setActiveDrag] = useState(null);
+  const [customLevels, setCustomLevels] = useState(null);
+  const [customGameTitle, setCustomGameTitle] = useState("");
+  const [loadingCustomGame, setLoadingCustomGame] = useState(true);
 
-  const currentLevel = LEVELS[currentLevelIndex];
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 6 },
+    })
+  );
+
+  const activeLevels = customLevels || LEVELS;
+  const currentLevel = activeLevels[currentLevelIndex] || activeLevels[0];
+
+  useEffect(() => {
+    const loadCustomGame = async () => {
+      setLoadingCustomGame(true);
+
+      try {
+        let customGameId = customGameIdFromUrl;
+
+        if (!customGameId && taskId) {
+          const taskSnap = await getDoc(doc(db, "tasks", taskId));
+          if (taskSnap.exists()) customGameId = taskSnap.data().customGameId;
+        }
+
+        if (!customGameId) {
+          setCustomLevels(null);
+          setCustomGameTitle("");
+          setLoadingCustomGame(false);
+          return;
+        }
+
+        const gameSnap = await getDoc(doc(db, "customGames", customGameId));
+        if (gameSnap.exists()) {
+          const game = gameSnap.data();
+          if (game.type === "artist" && game.artistLevels) {
+            setCustomLevels(buildCustomArtistLevels(game));
+            setCustomGameTitle(game.title || "Custom Artist Game");
+            setCurrentLevelIndex(0);
+          }
+        }
+      } catch (error) {
+        console.error("Load custom artist game error:", error);
+      }
+
+      setLoadingCustomGame(false);
+    };
+
+    loadCustomGame();
+  }, [taskId, customGameIdFromUrl]);
 
   const paletteBlocks = useMemo(() => {
     return BASE_BLOCKS.filter((block) => currentLevel.allowed.includes(block.type));
@@ -198,7 +310,7 @@ export default function ArtistGame() {
     drawTargetPreview();
     setProgram([]);
     setMessage(`🎯 ${currentLevel.goal}`);
-  }, [currentLevelIndex]);
+  }, [currentLevelIndex, currentLevel]);
 
   const makeBlock = (block) => ({
     ...block,
@@ -207,23 +319,71 @@ export default function ArtistGame() {
     body: block.type === "repeat" ? [] : undefined,
   });
 
-  const addBlockToContainer = (blocks, containerId, newBlock) => {
-    if (containerId === "program-root") return [...blocks, newBlock];
+  const findBlockById = (blocks, blockId) => {
+    for (const block of blocks) {
+      if (block.id === blockId) return block;
+      if (block.type === "repeat") {
+        const found = findBlockById(block.body || [], blockId);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const findBlockLocation = (blocks, blockId, containerId = "program-root") => {
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index];
+      if (block.id === blockId) return { containerId, index };
+      if (block.type === "repeat") {
+        const found = findBlockLocation(block.body || [], blockId, block.id);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const insertBlockInContainer = (blocks, containerId, newBlock, insertIndex = null) => {
+    if (containerId === "program-root") {
+      const copy = [...blocks];
+      const safeIndex = insertIndex === null ? copy.length : Math.max(0, Math.min(insertIndex, copy.length));
+      copy.splice(safeIndex, 0, newBlock);
+      return copy;
+    }
 
     return blocks.map((block) => {
       if (block.id === containerId && block.type === "repeat") {
-        return { ...block, body: [...block.body, newBlock] };
+        const body = [...(block.body || [])];
+        const safeIndex = insertIndex === null ? body.length : Math.max(0, Math.min(insertIndex, body.length));
+        body.splice(safeIndex, 0, newBlock);
+        return { ...block, body };
       }
 
       if (block.type === "repeat") {
-        return {
-          ...block,
-          body: addBlockToContainer(block.body, containerId, newBlock),
-        };
+        return { ...block, body: insertBlockInContainer(block.body || [], containerId, newBlock, insertIndex) };
       }
 
       return block;
     });
+  };
+
+  const addBlockToContainer = (blocks, containerId, newBlock) => insertBlockInContainer(blocks, containerId, newBlock);
+
+  const moveBlockBeforeTarget = (blocks, draggedBlockId, targetBlockId) => {
+    if (draggedBlockId === targetBlockId) return blocks;
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock) return blocks;
+    const withoutDragged = removeBlock(blocks, draggedBlockId);
+    const targetLocation = findBlockLocation(withoutDragged, targetBlockId);
+    if (!targetLocation) return blocks;
+    return insertBlockInContainer(withoutDragged, targetLocation.containerId, draggedBlock, targetLocation.index);
+  };
+
+  const moveBlockToContainerEnd = (blocks, draggedBlockId, containerId) => {
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock) return blocks;
+    if (containerId === draggedBlockId) return blocks;
+    const withoutDragged = removeBlock(blocks, draggedBlockId);
+    return insertBlockInContainer(withoutDragged, containerId, draggedBlock);
   };
 
   const updateRepeatTimes = (blocks, blockId, value) => {
@@ -270,10 +430,42 @@ export default function ArtistGame() {
   const handleDragEnd = (event) => {
     const { active, over } = event;
     setActiveDrag(null);
-    if (!over) return;
 
     const draggedBlock = active.data.current;
     if (!draggedBlock) return;
+
+    if (draggedBlock.from === "program") {
+      if (!over || over.id === "trash-zone") {
+        setProgram((prev) => removeBlock(prev, draggedBlock.blockId));
+        setMessage("🗑 Block removed.");
+        return;
+      }
+
+      if (over.data.current?.type === "program-block") {
+        setProgram((prev) => moveBlockBeforeTarget(prev, draggedBlock.blockId, over.data.current.blockId));
+        setMessage("");
+        return;
+      }
+
+      if (over.data.current?.containerId) {
+        setProgram((prev) => moveBlockToContainerEnd(prev, draggedBlock.blockId, over.data.current.containerId));
+        setMessage("");
+      }
+
+      return;
+    }
+
+    if (!over || over.id === "trash-zone") return;
+
+    if (over.data.current?.type === "program-block") {
+      setProgram((prev) => {
+        const targetLocation = findBlockLocation(prev, over.data.current.blockId);
+        if (!targetLocation) return prev;
+        return insertBlockInContainer(prev, targetLocation.containerId, makeBlock(draggedBlock), targetLocation.index);
+      });
+      setMessage("");
+      return;
+    }
 
     setProgram((prev) => addBlockToContainer(prev, over.id, makeBlock(draggedBlock)));
     setMessage("");
@@ -419,8 +611,8 @@ export default function ArtistGame() {
 
     if (levelSolved) {
       const nextUnlocked = Math.max(unlockedLevel, currentLevel.id + 1);
-      setUnlockedLevel(Math.min(nextUnlocked, LEVELS.length));
-      localStorage.setItem(STORAGE_KEY, String(Math.min(nextUnlocked, LEVELS.length)));
+      setUnlockedLevel(Math.min(nextUnlocked, activeLevels.length));
+      localStorage.setItem(STORAGE_KEY, String(Math.min(nextUnlocked, activeLevels.length)));
       setMessage(`✅ Perfect! Level ${currentLevel.id} completed. Score: ${score}`);
       await saveProgress("completed", score, expandedProgram.length);
     } else {
@@ -463,7 +655,7 @@ export default function ArtistGame() {
 
   const goToLevel = (index) => {
     if (running) return;
-    if (!DEV_UNLOCK_ALL && LEVELS[index].id > unlockedLevel) {
+    if (!DEV_UNLOCK_ALL && activeLevels[index].id > unlockedLevel) {
   setMessage("🔒 Complete the previous levels first.");
   return;
 }
@@ -471,21 +663,25 @@ export default function ArtistGame() {
   };
 
   const nextLevel = () => {
-    if (currentLevel.id < LEVELS.length && currentLevel.id < unlockedLevel) {
+    if (currentLevel.id < activeLevels.length && currentLevel.id < unlockedLevel) {
       setCurrentLevelIndex((prev) => prev + 1);
     }
   };
 
+  if (loadingCustomGame) {
+    return <div style={styles.page}>Loading game...</div>;
+  }
+
   return (
-    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div style={styles.page}>
         <div style={styles.header}>
-          <h1>Artist Game 🎨</h1>
+          <h1>{customGameTitle || "Artist Game"} 🎨</h1>
           <p>Drag blocks into the program. Use Pen Color as one block and choose any color.</p>
         </div>
 
         <div style={styles.levelBar}>
-          {LEVELS.map((level, index) => {
+          {activeLevels.map((level, index) => {
             const locked = level.id > unlockedLevel;
             const active = index === currentLevelIndex;
             return (
@@ -514,10 +710,10 @@ export default function ArtistGame() {
               <button
                 style={{
                   ...styles.nextBtn,
-                  opacity: currentLevel.id < unlockedLevel && currentLevel.id < LEVELS.length ? 1 : 0.45,
+                  opacity: currentLevel.id < unlockedLevel && currentLevel.id < activeLevels.length ? 1 : 0.45,
                 }}
                 onClick={nextLevel}
-                disabled={!(currentLevel.id < unlockedLevel && currentLevel.id < LEVELS.length)}
+                disabled={!(currentLevel.id < unlockedLevel && currentLevel.id < activeLevels.length)}
               >
                 Next ▶
               </button>
@@ -567,6 +763,8 @@ export default function ArtistGame() {
               )}
             </DroppableArea>
 
+            <TrashZone />
+
             <div style={styles.actions}>
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
               <button style={styles.clearBtn} onClick={clearCanvas} disabled={running}>🗑 Clear</button>
@@ -577,35 +775,81 @@ export default function ArtistGame() {
         </div>
       </div>
 
-      {activeDrag && <div style={styles.dragPreview}>{activeDrag.symbol} {activeDrag.label}</div>}
+      <DragOverlay>
+        {activeDrag ? (
+          <div style={styles.dragOverlayBlock}>
+            {activeDrag.symbol || "⬚"} {activeDrag.label || activeDrag.type}
+          </div>
+        ) : null}
+      </DragOverlay>
     </DndContext>
   );
 }
 
 function DraggablePaletteBlock({ id, block }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id, data: block });
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id,
+    data: { ...block, from: "palette" },
+  });
 
   const style = {
     ...styles.dragBlock,
     ...(block.type === "repeat" ? styles.repeatDragBlock : {}),
     ...(["penUp", "penDown", "penColor"].includes(block.type) ? styles.penDragBlock : {}),
-    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
-    opacity: isDragging ? 0.4 : 1,
+    opacity: isDragging ? 0.35 : 1,
   };
 
   return <button ref={setNodeRef} style={style} {...listeners} {...attributes}>{block.symbol} {block.label}</button>;
 }
 
 function DroppableArea({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({
+    id,
+    data: { containerId: id },
+  });
   return <div ref={setNodeRef} style={{ ...styles.dropZone, ...(isOver ? styles.dropZoneActive : {}) }}>{children}</div>;
 }
 
+function TrashZone() {
+  const { setNodeRef, isOver } = useDroppable({ id: "trash-zone" });
+  return (
+    <div ref={setNodeRef} style={{ ...styles.trashZone, ...(isOver ? styles.trashZoneActive : {}) }}>
+      🗑 Drag a program block here, or drag it outside the program, to remove it.
+    </div>
+  );
+}
+
 function ProgramBlock({ block, setProgram, updateRepeatTimes, updatePenColor, removeBlock }) {
+  const { attributes, listeners, setNodeRef: setDraggableRef, isDragging } = useDraggable({
+    id: `program-${block.id}`,
+    data: { ...block, from: "program", blockId: block.id },
+  });
+
+  const { setNodeRef: setDroppableRef, isOver } = useDroppable({
+    id: `program-drop-${block.id}`,
+    data: { type: "program-block", blockId: block.id },
+  });
+
+  const setBlockRefs = (node) => {
+    setDraggableRef(node);
+    setDroppableRef(node);
+  };
+
+  const dragStyle = {
+    opacity: isDragging ? 0.35 : 1,
+    outline: isOver ? "2px solid #2563eb" : "none",
+    boxShadow: isOver ? "0 0 0 4px rgba(37,99,235,.15)" : undefined,
+  };
+
+  const dragHandle = (
+    <span style={styles.dragHandle} title="Drag block" {...listeners} {...attributes}>☰</span>
+  );
+
   if (block.type === "repeat") {
     return (
-      <div style={styles.programRepeatBlock}>
+      <div ref={setBlockRefs} style={{ ...styles.programRepeatBlock, ...dragStyle }}>
         <div style={styles.repeatHeader}>
+          {dragHandle}
           <span>🔁 Repeat </span>
           <input
             type="number"
@@ -640,8 +884,9 @@ function ProgramBlock({ block, setProgram, updateRepeatTimes, updatePenColor, re
 
   if (block.type === "penColor") {
     return (
-      <div style={{ ...styles.programBlock, ...styles.penProgramBlock }}>
+      <div ref={setBlockRefs} style={{ ...styles.programBlock, ...styles.penProgramBlock, ...dragStyle }}>
         <div style={styles.programBlockRow}>
+          {dragHandle}
           <span>🎨 Pen Color</span>
           <input
             type="color"
@@ -656,8 +901,9 @@ function ProgramBlock({ block, setProgram, updateRepeatTimes, updatePenColor, re
   }
 
   return (
-    <div style={{ ...styles.programBlock, ...(["penUp", "penDown"].includes(block.type) ? styles.penProgramBlock : {}) }}>
+    <div ref={setBlockRefs} style={{ ...styles.programBlock, ...(["penUp", "penDown"].includes(block.type) ? styles.penProgramBlock : {}), ...dragStyle }}>
       <div style={styles.programBlockRow}>
+        {dragHandle}
         <span>{block.symbol} {block.label}</span>
         <button style={styles.removeBtn} onClick={() => setProgram((prev) => removeBlock(prev, block.id))}>✕</button>
       </div>
@@ -666,7 +912,10 @@ function ProgramBlock({ block, setProgram, updateRepeatTimes, updatePenColor, re
 }
 
 function RepeatDropZone({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({
+    id,
+    data: { containerId: id },
+  });
   return <div ref={setNodeRef} style={{ ...styles.repeatDropZone, ...(isOver ? styles.dropZoneActive : {}) }}>{children}</div>;
 }
 
@@ -743,5 +992,9 @@ const styles = {
   nextBtn: { background: "#111827", color: "white", border: "none", padding: "11px 14px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
   message: { fontSize: "18px", fontWeight: "bold", marginTop: "18px", textAlign: "center" },
   backLink: { color: "#2563eb", fontWeight: "bold" },
+  dragHandle: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: "24px", height: "24px", borderRadius: "7px", background: "rgba(255,255,255,.45)", cursor: "grab", userSelect: "none", touchAction: "none", flexShrink: 0 },
+  trashZone: { marginTop: "-8px", marginBottom: "18px", padding: "13px", borderRadius: "14px", border: "2px dashed rgba(239,68,68,.55)", background: "#fee2e2", color: "#991b1b", textAlign: "center", fontWeight: "bold", fontSize: "14px" },
+  trashZoneActive: { background: "#fecaca", borderColor: "#ef4444", color: "#7f1d1d" },
+  dragOverlayBlock: { background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", boxShadow: "0 12px 30px rgba(0,0,0,.35)", pointerEvents: "none", maxWidth: "260px", whiteSpace: "nowrap" },
   dragPreview: { position: "fixed", left: "20px", bottom: "20px", background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", pointerEvents: "none", zIndex: 9999 },
 };

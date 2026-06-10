@@ -1,44 +1,143 @@
 import { useEffect, useRef, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
-import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
+import {
+  DndContext,
+  DragOverlay,
+  useDraggable,
+  useDroppable,
+  pointerWithin,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 
 const DEV_MODE = true; // true = όλα τα levels ξεκλείδωτα για testing
 const MAX_WHILE_LOOPS = 50;
+
+const gridToShooterPoint = (point) => ({
+  x: 80 + Number(point?.x || 0) * 70,
+  y: 80 + Number(point?.y || 0) * 60,
+});
+
+const buildCustomShooterLevels = (game) => {
+  const source = game?.shooterLevels || {};
+  const optimal = game?.optimalBlocks || {};
+  const custom = {};
+
+  for (let i = 1; i <= 10; i++) {
+    const raw = source[String(i)] || source[i] || {};
+    const firstEnemy = (raw.enemies || [])[0] || { x: 6, y: 1, hp: 1, moving: false };
+    const player = gridToShooterPoint(raw.player || { x: 1, y: 4 });
+    const enemyPoint = gridToShooterPoint(firstEnemy);
+    const movingEnemy = Boolean(firstEnemy.moving);
+    const pathEnd = {
+      x: Math.min(650, enemyPoint.x + 140),
+      y: enemyPoint.y,
+    };
+
+    custom[i] = {
+      player,
+      enemy: { ...enemyPoint, hp: Number(firstEnemy.hp || 1) },
+      range: 650,
+      optimalBlocks: Number(optimal[String(i)] || optimal[i] || 8),
+      allowWhile: i >= 4,
+      movingEnemy,
+      enemySpeed: 1.4,
+      renderAngle: 0,
+      enemyPath: movingEnemy ? [enemyPoint, pathEnd] : undefined,
+      customObstacles: raw.obstacles || [],
+    };
+  }
+
+  return custom;
+};
 
 export default function ShooterGame() {
   const [level, setLevel] = useState(1);
   const [unlockedLevel, setUnlockedLevel] = useState(1);
   const [program, setProgram] = useState([]);
-  const [angleInput, setAngleInput] = useState(45);
   const [message, setMessage] = useState("");
   const [running, setRunning] = useState(false);
   const stopRequestedRef = useRef(false);
   const [currentAngle, setCurrentAngle] = useState(45);
   const [enemyHp, setEnemyHp] = useState(3);
   const [bullet, setBullet] = useState(null);
+  const [enemyBullet, setEnemyBullet] = useState(null);
   const [activeDrag, setActiveDrag] = useState(null);
   const [playerPos, setPlayerPos] = useState({ x: 80, y: 320 });
   const [enemyPos, setEnemyPos] = useState({ x: 520, y: 220 });
+  const [currentShotRange, setCurrentShotRange] = useState(650);
+  const [renderBeam, setRenderBeam] = useState(null);
+  const [showRenderUnlockPopup, setShowRenderUnlockPopup] = useState(false);
 
-  const taskId = new URLSearchParams(window.location.search).get("taskId");
-  const progressKey = `target-shooter-unlocked-${taskId || "default"}`;
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
+  );
 
-  const levels = {
+  const searchParams = new URLSearchParams(window.location.search);
+  const taskId = searchParams.get("taskId");
+  const customGameIdFromUrl = searchParams.get("customGameId");
+  const [customLevels, setCustomLevels] = useState(null);
+  const [customGameTitle, setCustomGameTitle] = useState("");
+  const [loadingCustomGame, setLoadingCustomGame] = useState(true);
+  const progressKey = `target-shooter-unlocked-${taskId || customGameIdFromUrl || "default"}`;
+  const renderUnlockPopupKey = `target-shooter-render-unlock-popup-${taskId || "default"}`;
+
+  const defaultLevels = {
     1: { player: { x: 80, y: 320 }, enemy: { x: 520, y: 220, hp: 2 }, range: 650, optimalBlocks: 3 },
     2: { player: { x: 80, y: 350 }, enemy: { x: 540, y: 120, hp: 3 }, range: 650, optimalBlocks: 4 },
     3: { player: { x: 90, y: 380 }, enemy: { x: 560, y: 80, hp: 4 }, range: 650, optimalBlocks: 5 },
     4: { player: { x: 90, y: 340 }, enemy: { x: 560, y: 160, hp: 4 }, range: 620, optimalBlocks: 5, allowWhile: true },
-    5: { player: { x: 80, y: 350 }, enemy: { x: 540, y: 170, hp: 4 }, range: 430, optimalBlocks: 7, allowWhile: true, movingEnemy: true, enemyPath: [{ x: 540, y: 170 }, { x: 540, y: 300 }] },
-    6: { player: { x: 90, y: 370 }, enemy: { x: 520, y: 110, hp: 5 }, range: 390, optimalBlocks: 8, allowWhile: true, movingEnemy: true, enemyPath: [{ x: 520, y: 110 }, { x: 570, y: 210 }, { x: 500, y: 310 }] },
-    7: { player: { x: 70, y: 340 }, enemy: { x: 560, y: 220, hp: 5 }, range: 360, optimalBlocks: 9, allowWhile: true, movingEnemy: true, enemyPath: [{ x: 560, y: 120 }, { x: 560, y: 330 }] },
-    8: { player: { x: 80, y: 390 }, enemy: { x: 520, y: 80, hp: 6 }, range: 330, optimalBlocks: 10, allowWhile: true, movingEnemy: true, enemyPath: [{ x: 500, y: 80 }, { x: 590, y: 180 }, { x: 510, y: 310 }] },
-    9: { player: { x: 70, y: 320 }, enemy: { x: 560, y: 100, hp: 6 }, range: 300, optimalBlocks: 11, allowWhile: true, movingEnemy: true, enemyPath: [{ x: 560, y: 90 }, { x: 500, y: 210 }, { x: 580, y: 340 }] },
-    10: { player: { x: 70, y: 380 }, enemy: { x: 570, y: 90, hp: 7 }, range: 280, optimalBlocks: 12, allowWhile: true, movingEnemy: true, enemyPath: [{ x: 570, y: 90 }, { x: 500, y: 180 }, { x: 580, y: 300 }, { x: 520, y: 360 }] },
+    5: { player: { x: 80, y: 350 }, enemy: { x: 410, y: 350, hp: 4 }, range: 260, optimalBlocks: 7, allowWhile: true, movingEnemy: true, enemySpeed: 1.8, renderAngle: 0, enemyPath: [{ x: 410, y: 350 }, { x: 600, y: 350 }] },
+    6: { player: { x: 90, y: 370 }, enemy: { x: 380, y: 235, hp: 5 }, range: 240, optimalBlocks: 8, allowWhile: true, movingEnemy: true, enemySpeed: 1.7, renderAngle: 25, enemyPath: [{ x: 380, y: 235 }, { x: 561, y: 150 }] },
+    7: { player: { x: 70, y: 340 }, enemy: { x: 247, y: 163, hp: 5 }, range: 230, optimalBlocks: 9, allowWhile: true, movingEnemy: true, enemySpeed: 1.6, renderAngle: 45, enemyPath: [{ x: 247, y: 163 }, { x: 360, y: 50 }] },
+    8: { player: { x: 80, y: 390 }, enemy: { x: 326, y: 218, hp: 6 }, range: 220, optimalBlocks: 11, allowWhile: true, movingEnemy: true, enemySpeed: 1.25, renderAngle: 35, enemyPath: [{ x: 326, y: 218 }, { x: 539, y: 69 }], enemyShooter: true, enemyFireEvery: 1, enemyShotRange: 520, enemyDangerPoint: { x: 80, y: 390 } },
+    9: { player: { x: 70, y: 320 }, enemy: { x: 398, y: 232, hp: 6 }, range: 210, optimalBlocks: 12, allowWhile: true, movingEnemy: true, enemySpeed: 1.15, renderAngle: 15, enemyPath: [{ x: 398, y: 232 }, { x: 621, y: 172 }], enemyShooter: true, enemyFireEvery: 1, enemyShotRange: 560, enemyDangerPoint: { x: 70, y: 320 } },
+    10: { player: { x: 70, y: 380 }, enemy: { x: 356, y: 215, hp: 7 }, range: 200, optimalBlocks: 13, allowWhile: true, movingEnemy: true, enemySpeed: 1.05, renderAngle: 30, enemyPath: [{ x: 356, y: 215 }, { x: 572, y: 90 }], enemyShooter: true, enemyFireEvery: 1, enemyShotRange: 580, enemyDangerPoint: { x: 70, y: 380 } },
   };
 
-  const currentLevel = levels[level];
+  const activeLevels = customLevels || defaultLevels;
+  const currentLevel = activeLevels[level] || activeLevels[1];
   const isLevelUnlocked = (levelNumber) => DEV_MODE || levelNumber <= unlockedLevel;
+
+  useEffect(() => {
+    const loadCustomGame = async () => {
+      setLoadingCustomGame(true);
+
+      try {
+        let customGameId = customGameIdFromUrl;
+
+        if (!customGameId && taskId) {
+          const taskSnap = await getDoc(doc(db, "tasks", taskId));
+          if (taskSnap.exists()) customGameId = taskSnap.data().customGameId;
+        }
+
+        if (!customGameId) {
+          setCustomLevels(null);
+          setCustomGameTitle("");
+          setLoadingCustomGame(false);
+          return;
+        }
+
+        const gameSnap = await getDoc(doc(db, "customGames", customGameId));
+        if (gameSnap.exists()) {
+          const game = gameSnap.data();
+          if (game.type === "shooter" && game.shooterLevels) {
+            setCustomLevels(buildCustomShooterLevels(game));
+            setCustomGameTitle(game.title || "Custom Target Shooter Game");
+            setLevel(1);
+          }
+        }
+      } catch (error) {
+        console.error("Load custom shooter game error:", error);
+      }
+
+      setLoadingCustomGame(false);
+    };
+
+    loadCustomGame();
+  }, [taskId, customGameIdFromUrl]);
 
   useEffect(() => {
     const savedUnlockedLevel = Number(localStorage.getItem(progressKey));
@@ -52,8 +151,26 @@ export default function ShooterGame() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [level]);
 
+  useEffect(() => {
+    if (level < 5) return;
+
+    const alreadySeen = localStorage.getItem(renderUnlockPopupKey);
+    if (alreadySeen === "yes") return;
+
+    setShowRenderUnlockPopup(true);
+    localStorage.setItem(renderUnlockPopupKey, "yes");
+
+    const timer = setTimeout(() => {
+      setShowRenderUnlockPopup(false);
+    }, 4200);
+
+    return () => clearTimeout(timer);
+  }, [level, renderUnlockPopupKey]);
+
+  const defaultAimAngle = currentLevel.renderAngle ?? currentAngle ?? 45;
+
   const paletteBlocks = [
-    { type: "angle", label: `Set Angle ${angleInput}°`, symbol: "📐", angle: Number(angleInput) },
+    { type: "angle", label: "Set Angle", symbol: "📐", angle: defaultAimAngle },
     { type: "shoot", label: "Shoot", symbol: "💥" },
     { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
     ...(level >= 4
@@ -64,20 +181,24 @@ export default function ShooterGame() {
       : []),
     ...(level >= 5
       ? [
+          { type: "render", label: "Render Ray", symbol: "📡", angle: defaultAimAngle },
           { type: "move", label: "Move", symbol: "🚶", direction: "right" },
         ]
       : []),
   ];
 
   const resetLevelState = (targetLevel) => {
-    const next = levels[targetLevel];
+    const next = activeLevels[targetLevel];
     setProgram([]);
     setEnemyHp(next.enemy.hp);
-    setCurrentAngle(45);
-    setAngleInput(45);
+    const startAngle = next.renderAngle ?? 45;
+    setCurrentAngle(startAngle);
     setBullet(null);
+    setEnemyBullet(null);
     setPlayerPos(next.player);
     setEnemyPos(next.enemy);
+    setCurrentShotRange(next.range);
+    setRenderBeam(null);
     setMessage("");
   };
 
@@ -87,16 +208,57 @@ export default function ShooterGame() {
     body: block.type === "repeat" || block.type === "while" ? [] : undefined,
     condition: block.type === "while" ? null : block.condition,
     direction: block.type === "move" ? "right" : block.direction,
-    angle: block.type === "angle" ? Number(angleInput) : block.angle,
-    label: block.type === "angle" ? `Set Angle ${angleInput}°` : block.label,
+    angle: block.type === "angle" || block.type === "render" ? Number(block.angle ?? defaultAimAngle) : block.angle,
+    label: block.label,
   });
 
-  const addBlockToContainer = (blocks, containerId, newBlock) => {
-    if (containerId === "program-root") return [...blocks, newBlock];
+  const findBlockById = (blocks, blockId) => {
+    for (const block of blocks) {
+      if (block.id === blockId) return block;
+      if (block.type === "repeat" || block.type === "while") {
+        const found = findBlockById(block.body || [], blockId);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const findBlockLocation = (blocks, blockId, containerId = "program-root") => {
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index];
+      if (block.id === blockId) return { containerId, index };
+      if (block.type === "repeat" || block.type === "while") {
+        const found = findBlockLocation(block.body || [], blockId, `body-${block.id}`);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const removeBlockById = (blocks, blockId) =>
+    blocks
+      .filter((block) => block.id !== blockId)
+      .map((block) => {
+        if (block.type === "repeat" || block.type === "while") {
+          return { ...block, body: removeBlockById(block.body || [], blockId) };
+        }
+        return block;
+      });
+
+  const insertBlockInContainer = (blocks, containerId, newBlock, insertIndex = null) => {
+    if (containerId === "program-root") {
+      const copy = [...blocks];
+      const safeIndex = insertIndex === null ? copy.length : Math.max(0, Math.min(insertIndex, copy.length));
+      copy.splice(safeIndex, 0, newBlock);
+      return copy;
+    }
 
     return blocks.map((block) => {
       if (containerId === `body-${block.id}` && (block.type === "repeat" || block.type === "while")) {
-        return { ...block, body: [...block.body, newBlock] };
+        const body = [...(block.body || [])];
+        const safeIndex = insertIndex === null ? body.length : Math.max(0, Math.min(insertIndex, body.length));
+        body.splice(safeIndex, 0, newBlock);
+        return { ...block, body };
       }
 
       if (containerId === `condition-${block.id}` && block.type === "while") {
@@ -104,11 +266,30 @@ export default function ShooterGame() {
       }
 
       if (block.type === "repeat" || block.type === "while") {
-        return { ...block, body: addBlockToContainer(block.body, containerId, newBlock) };
+        return { ...block, body: insertBlockInContainer(block.body || [], containerId, newBlock, insertIndex) };
       }
 
       return block;
     });
+  };
+
+  const addBlockToContainer = (blocks, containerId, newBlock) => insertBlockInContainer(blocks, containerId, newBlock);
+
+  const moveBlockBeforeTarget = (blocks, draggedBlockId, targetBlockId) => {
+    if (draggedBlockId === targetBlockId) return blocks;
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock) return blocks;
+    const withoutDragged = removeBlockById(blocks, draggedBlockId);
+    const targetLocation = findBlockLocation(withoutDragged, targetBlockId);
+    if (!targetLocation) return blocks;
+    return insertBlockInContainer(withoutDragged, targetLocation.containerId, draggedBlock, targetLocation.index);
+  };
+
+  const moveBlockToContainerEnd = (blocks, draggedBlockId, containerId) => {
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock || containerId === draggedBlockId || containerId === `body-${draggedBlockId}`) return blocks;
+    const withoutDragged = removeBlockById(blocks, draggedBlockId);
+    return insertBlockInContainer(withoutDragged, containerId, draggedBlock);
   };
 
   const updateLoopTimes = (blocks, blockId, value) =>
@@ -137,6 +318,19 @@ export default function ShooterGame() {
       return block;
     });
 
+  const updateBlockAngle = (blocks, blockId, angle) =>
+    blocks.map((block) => {
+      if (block.id === blockId) {
+        return { ...block, angle: Number(angle) };
+      }
+
+      if (block.type === "repeat" || block.type === "while") {
+        return { ...block, body: updateBlockAngle(block.body, blockId, angle) };
+      }
+
+      return block;
+    });
+
   const handleDragStart = (event) => {
     setActiveDrag(event.active.data.current);
   };
@@ -145,12 +339,38 @@ export default function ShooterGame() {
     const { active, over } = event;
     setActiveDrag(null);
 
-    if (!over || running) return;
+    if (running) return;
 
     const draggedBlock = active.data.current;
-    const containerId = over.id;
-
     if (!draggedBlock) return;
+
+    if (draggedBlock.from === "program") {
+      if (!over || over.id === "trash-zone") {
+        setProgram((prev) => removeBlockById(prev, draggedBlock.blockId));
+        setMessage("🗑 Block removed.");
+        return;
+      }
+
+      const dropData = over.data.current;
+
+      if (dropData?.type === "program-block") {
+        setProgram((prev) => moveBlockBeforeTarget(prev, draggedBlock.blockId, dropData.blockId));
+        setMessage("");
+        return;
+      }
+
+      if (dropData?.containerId && (String(dropData.containerId).startsWith("body-") || dropData.containerId === "program-root")) {
+        setProgram((prev) => moveBlockToContainerEnd(prev, draggedBlock.blockId, dropData.containerId));
+        setMessage("");
+      }
+
+      return;
+    }
+
+    if (!over || over.id === "trash-zone") return;
+
+    const dropData = over.data.current;
+    const containerId = dropData?.containerId || over.id;
 
     const isConditionSlot = String(containerId).startsWith("condition-");
     const isBodySlot = containerId === "program-root" || String(containerId).startsWith("body-");
@@ -160,13 +380,22 @@ export default function ShooterGame() {
       return;
     }
 
-    if (!["true"].includes(draggedBlock.type) && !isBodySlot) {
+    if (!["true"].includes(draggedBlock.type) && !isBodySlot && dropData?.type !== "program-block") {
       setMessage("⚠️ Αυτό το block δεν μπαίνει σε αυτό το κενό.");
       return;
     }
 
-    const newBlock = makeBlock(draggedBlock);
-    setProgram((prev) => addBlockToContainer(prev, containerId, newBlock));
+    if (dropData?.type === "program-block") {
+      setProgram((prev) => {
+        const targetLocation = findBlockLocation(prev, dropData.blockId);
+        if (!targetLocation) return prev;
+        return insertBlockInContainer(prev, targetLocation.containerId, makeBlock(draggedBlock), targetLocation.index);
+      });
+      setMessage("");
+      return;
+    }
+
+    setProgram((prev) => addBlockToContainer(prev, containerId, makeBlock(draggedBlock)));
     setMessage("");
   };
 
@@ -214,7 +443,61 @@ export default function ShooterGame() {
     stopRequestedRef.current = true;
     setRunning(false);
     setBullet(null);
+    setEnemyBullet(null);
     setMessage("⛔ Program stopped.");
+  };
+
+  const getDistance = (firstPoint, secondPoint) => {
+    const dx = secondPoint.x - firstPoint.x;
+    const dy = secondPoint.y - firstPoint.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  };
+
+  const getRenderRangeOnAngle = (player, enemy, angle) => {
+    const radians = (-angle * Math.PI) / 180;
+    const rayX = Math.cos(radians);
+    const rayY = Math.sin(radians);
+    const enemyX = enemy.x - player.x;
+    const enemyY = enemy.y - player.y;
+    const projection = enemyX * rayX + enemyY * rayY;
+
+    if (projection <= 0) return null;
+
+    const distance = getDistance(player, enemy);
+    const perpendicularDistance = Math.sqrt(Math.max(distance * distance - projection * projection, 0));
+
+    if (perpendicularDistance > 38) return null;
+
+    return Math.min(Math.ceil(projection + 45), 650);
+  };
+
+  const updateRenderSensor = (player, enemy, renderState) => {
+    if (!renderState?.active) return null;
+
+    if (renderState.lockedRange !== undefined && renderState.lockedRange !== null) {
+      setCurrentShotRange(renderState.lockedRange);
+      setRenderBeam({
+        angle: renderState.angle,
+        range: renderState.lockedRange,
+        active: true,
+        detected: true,
+        locked: true,
+      });
+      return renderState.lockedRange;
+    }
+
+    const nextRange = getRenderRangeOnAngle(player, enemy, renderState.angle);
+
+    if (nextRange === null) {
+      setCurrentShotRange(currentLevel.range);
+      setRenderBeam({ angle: renderState.angle, range: currentLevel.range, active: true, detected: false, locked: false });
+      return currentLevel.range;
+    }
+
+    renderState.lockedRange = nextRange;
+    setCurrentShotRange(nextRange);
+    setRenderBeam({ angle: renderState.angle, range: nextRange, active: true, detected: true, locked: true });
+    return nextRange;
   };
 
   const runProgram = async () => {
@@ -227,17 +510,22 @@ export default function ShooterGame() {
     setRunning(true);
     setMessage("▶️ Running shooter program...");
 
-    let angle = 45;
+    let angle = currentLevel.renderAngle ?? 45;
     let hp = currentLevel.enemy.hp;
     let player = { ...currentLevel.player };
     let enemy = { ...currentLevel.enemy };
     let enemyPathIndex = 0;
     let enemyDirection = 1;
+    let shotRange = currentLevel.range;
+    let renderState = null;
+    let enemyFireStep = 0;
 
     setCurrentAngle(angle);
     setPlayerPos(player);
     setEnemyPos(enemy);
     setEnemyHp(hp);
+    setCurrentShotRange(shotRange);
+    setRenderBeam(null);
 
     const expanded = expandProgram();
 
@@ -266,6 +554,22 @@ export default function ShooterGame() {
         enemyPathIndex = movedEnemy.pathIndex;
         enemyDirection = movedEnemy.direction;
         setEnemyPos(enemy);
+
+        const renderedRange = updateRenderSensor(player, enemy, renderState);
+        if (renderedRange !== null) shotRange = renderedRange;
+      }
+
+      if (block.type === "render") {
+        angle = Number(block.angle ?? angle);
+        setCurrentAngle(angle);
+        renderState = { active: true, angle, lockedRange: null };
+        const renderedRange = updateRenderSensor(player, enemy, renderState);
+        if (renderedRange !== null) shotRange = renderedRange;
+        setMessage(
+          renderState.lockedRange !== null
+            ? `📡 Render locked at ${angle}°. Shot range fixed to ${renderState.lockedRange}px.`
+            : `📡 Render ray enabled at ${angle}°. Waiting to lock target on that ray.`
+        );
       }
 
       if (block.type === "angle") {
@@ -275,14 +579,17 @@ export default function ShooterGame() {
 
       if (block.type === "move") {
         player = await animatePlayerMove(player, block.direction || "right");
+        const renderedRange = updateRenderSensor(player, enemy, renderState);
+        if (renderedRange !== null) shotRange = renderedRange;
       }
 
       if (block.type === "shoot") {
-        const result = await animateShot(angle, player, enemy, enemyPathIndex, enemyDirection);
+        const result = await animateShot(angle, player, enemy, enemyPathIndex, enemyDirection, shotRange, renderState);
 
         if (result.stopped || stopRequestedRef.current) {
           setRunning(false);
           setBullet(null);
+          setEnemyBullet(null);
           setMessage("⛔ Program stopped.");
           return;
         }
@@ -290,6 +597,7 @@ export default function ShooterGame() {
         enemy = result.enemy;
         enemyPathIndex = result.pathIndex;
         enemyDirection = result.direction;
+        shotRange = result.shotRange ?? shotRange;
         setEnemyPos(enemy);
 
         if (result.hit) {
@@ -301,6 +609,38 @@ export default function ShooterGame() {
             unlockNextLevel();
             setMessage(`🎯 Target defeated! Score: ${score}`);
             await saveProgress("completed", score, expanded.length);
+            setRunning(false);
+            return;
+          }
+        }
+      }
+
+      if (currentLevel.enemyShooter) {
+        enemyFireStep += 1;
+        const shouldFire = enemyFireStep % (currentLevel.enemyFireEvery || 1) === 0;
+
+        if (shouldFire) {
+          const enemyShot = await animateEnemyShot(enemy, player, enemyPathIndex, enemyDirection, renderState);
+
+          if (enemyShot.stopped || stopRequestedRef.current) {
+            setRunning(false);
+            setBullet(null);
+            setEnemyBullet(null);
+            setMessage("⛔ Program stopped.");
+            return;
+          }
+
+          enemy = enemyShot.enemy;
+          enemyPathIndex = enemyShot.pathIndex;
+          enemyDirection = enemyShot.direction;
+          setEnemyPos(enemy);
+
+          const renderedRange = updateRenderSensor(player, enemy, renderState);
+          if (renderedRange !== null) shotRange = renderedRange;
+
+          if (enemyShot.hitPlayer) {
+            setMessage("💀 Enemy hit you! Move away first, then render and shoot.");
+            await saveProgress("failed", 0, expanded.length);
             setRunning(false);
             return;
           }
@@ -365,7 +705,7 @@ export default function ShooterGame() {
     if (!path || path.length < 2) return { enemy, pathIndex, direction };
 
     const target = path[pathIndex + direction];
-    const speed = 28;
+    const speed = currentLevel.enemySpeed || 6;
     const dx = target.x - enemy.x;
     const dy = target.y - enemy.y;
     const distance = Math.sqrt(dx * dx + dy * dy);
@@ -390,7 +730,81 @@ export default function ShooterGame() {
     };
   };
 
-  const animateShot = async (angle, start, initialEnemy, initialPathIndex, initialDirection) => {
+  const isPlayerInsideEnemyRay = (enemy, player) => {
+    const dangerPoint = currentLevel.enemyDangerPoint || currentLevel.player;
+    const dx = dangerPoint.x - enemy.x;
+    const dy = dangerPoint.y - enemy.y;
+    const distanceToDanger = Math.sqrt(dx * dx + dy * dy) || 1;
+    const rayX = dx / distanceToDanger;
+    const rayY = dy / distanceToDanger;
+    const playerX = player.x - enemy.x;
+    const playerY = player.y - enemy.y;
+    const projection = playerX * rayX + playerY * rayY;
+
+    if (projection <= 0 || projection > (currentLevel.enemyShotRange || 520)) return false;
+
+    const playerDistance = Math.sqrt(playerX * playerX + playerY * playerY);
+    const perpendicularDistance = Math.sqrt(Math.max(playerDistance * playerDistance - projection * projection, 0));
+
+    return perpendicularDistance < 34;
+  };
+
+  const animateEnemyShot = async (initialEnemy, player, initialPathIndex, initialDirection, renderState) => {
+    let enemy = { ...initialEnemy };
+    let pathIndex = initialPathIndex;
+    let direction = initialDirection;
+    const dangerPoint = currentLevel.enemyDangerPoint || currentLevel.player;
+    const totalDx = dangerPoint.x - enemy.x;
+    const totalDy = dangerPoint.y - enemy.y;
+    const totalDistance = Math.sqrt(totalDx * totalDx + totalDy * totalDy) || 1;
+    const dx = totalDx / totalDistance;
+    const dy = totalDy / totalDistance;
+    const maxRange = currentLevel.enemyShotRange || 520;
+    let x = enemy.x;
+    let y = enemy.y;
+    let travelled = 0;
+
+    setMessage("🤖 Enemy shooting! Dodge before you render.");
+
+    while (travelled <= maxRange) {
+      if (stopRequestedRef.current) {
+        setEnemyBullet(null);
+        return { hitPlayer: false, enemy, pathIndex, direction, stopped: true };
+      }
+
+      x += dx * 12;
+      y += dy * 12;
+      travelled += 12;
+
+      if (currentLevel.movingEnemy) {
+        const movedEnemy = moveEnemyAlongPath(enemy, pathIndex, direction);
+        enemy = movedEnemy.enemy;
+        pathIndex = movedEnemy.pathIndex;
+        direction = movedEnemy.direction;
+        setEnemyPos(enemy);
+        updateRenderSensor(player, enemy, renderState);
+      }
+
+      setEnemyBullet({ x, y });
+      await wait(16);
+
+      const distanceToPlayer = Math.sqrt(Math.pow(x - player.x, 2) + Math.pow(y - player.y, 2));
+      if (distanceToPlayer < 26 || isPlayerInsideEnemyRay(initialEnemy, player)) {
+        setEnemyBullet(null);
+        return { hitPlayer: true, enemy, pathIndex, direction };
+      }
+
+      if (x < 0 || x > 650 || y < 0 || y > 430) {
+        setEnemyBullet(null);
+        return { hitPlayer: false, enemy, pathIndex, direction };
+      }
+    }
+
+    setEnemyBullet(null);
+    return { hitPlayer: false, enemy, pathIndex, direction };
+  };
+
+  const animateShot = async (angle, start, initialEnemy, initialPathIndex, initialDirection, shotRange, renderState) => {
     let enemy = { ...initialEnemy };
     let pathIndex = initialPathIndex;
     let direction = initialDirection;
@@ -403,10 +817,10 @@ export default function ShooterGame() {
     let y = start.y;
     let travelled = 0;
 
-    while (travelled <= currentLevel.range) {
+    while (travelled <= shotRange) {
       if (stopRequestedRef.current) {
         setBullet(null);
-        return { hit: false, enemy, pathIndex, direction, stopped: true };
+        return { hit: false, enemy, pathIndex, direction, shotRange, stopped: true };
       }
 
       x += dx * 14;
@@ -419,6 +833,9 @@ export default function ShooterGame() {
         pathIndex = movedEnemy.pathIndex;
         direction = movedEnemy.direction;
         setEnemyPos(enemy);
+
+        const renderedRange = updateRenderSensor(start, enemy, renderState);
+        if (renderedRange !== null) shotRange = renderedRange;
       }
 
       setBullet({ x, y });
@@ -430,21 +847,21 @@ export default function ShooterGame() {
         setBullet(null);
         setMessage("✅ Hit!");
         await wait(250);
-        return { hit: true, enemy, pathIndex, direction };
+        return { hit: true, enemy, pathIndex, direction, shotRange };
       }
 
       if (x < 0 || x > 650 || y < 0 || y > 430) {
         setBullet(null);
         setMessage("❌ Miss!");
         await wait(250);
-        return { hit: false, enemy, pathIndex, direction };
+        return { hit: false, enemy, pathIndex, direction, shotRange };
       }
     }
 
     setBullet(null);
     setMessage("❌ Out of range!");
     await wait(250);
-    return { hit: false, enemy, pathIndex, direction };
+    return { hit: false, enemy, pathIndex, direction, shotRange };
   };
 
   const calculateScore = (expandedCommandsUsed) => {
@@ -486,15 +903,29 @@ export default function ShooterGame() {
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  if (loadingCustomGame) {
+    return <div style={styles.page}>Loading game...</div>;
+  }
+
+  const playerHearts = currentLevel.enemyShooter ? "♥♥♥" : "♥♥♥";
+  const enemyHearts = "♥".repeat(Math.max(enemyHp, 0)) + "♡".repeat(Math.max(currentLevel.enemy.hp - enemyHp, 0));
+  const renderStatusText = renderBeam
+    ? renderBeam.locked
+      ? `LOCKED ${currentShotRange}px`
+      : renderBeam.detected
+        ? "TARGET FOUND"
+        : "SCANNING"
+    : "OFF";
+
   return (
-    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div style={styles.page}>
         <div style={styles.header}>
-          <h1>Target Shooter 🎯</h1>
-          <p>Set the correct angle, move into range, then shoot until the robot target loses all HP.</p>
+          <h1>{customGameTitle || "Target Shooter"} 🎯</h1>
+          <p>Program your shooter, scan with Render Ray, dodge enemy fire, and destroy the moving robot.</p>
 
           <div style={styles.levelButtons}>
-            {Object.keys(levels).map((l) => {
+            {Object.keys(activeLevels).map((l) => {
               const levelNumber = Number(l);
               const locked = !isLevelUnlocked(levelNumber);
 
@@ -512,13 +943,54 @@ export default function ShooterGame() {
           </div>
         </div>
 
+        {showRenderUnlockPopup && (
+          <div style={styles.unlockOverlay}>
+            <div style={styles.unlockPopup}>
+              <button
+                type="button"
+                style={styles.unlockCloseBtn}
+                onClick={() => setShowRenderUnlockPopup(false)}
+              >
+                ×
+              </button>
+
+              <div style={styles.unlockIcon}>📡</div>
+              <div style={styles.unlockKicker}>NEW WEAPON UNLOCKED</div>
+              <h2 style={styles.unlockTitle}>Render Ray</h2>
+              <p style={styles.unlockText}>
+                Scan a chosen angle, lock the enemy distance, and use that range for your next shots.
+              </p>
+              <div style={styles.unlockHint}>Type the angle inside the Render Ray block.</div>
+            </div>
+          </div>
+        )}
+
         <div style={styles.layout}>
           <div style={styles.gameCard}>
             <div style={styles.gameArea}>
+              <div style={styles.arenaGrid} />
+              <div style={styles.arenaGlowTop} />
+              <div style={styles.arenaGlowBottom} />
+
+              {currentLevel.enemyPath && currentLevel.enemyPath.length >= 2 && (
+                <div
+                  style={{
+                    ...styles.pathLine,
+                    left: currentLevel.enemyPath[0].x,
+                    top: currentLevel.enemyPath[0].y,
+                    width: getDistance(currentLevel.enemyPath[0], currentLevel.enemyPath[1]),
+                    transform: `rotate(${Math.atan2(currentLevel.enemyPath[1].y - currentLevel.enemyPath[0].y, currentLevel.enemyPath[1].x - currentLevel.enemyPath[0].x)}rad)`,
+                  }}
+                />
+              )}
+
               {currentLevel.enemyPath?.map((point, index) => (
-                <div key={`path-${index}`} style={{ ...styles.pathPoint, left: point.x - 5, top: point.y - 5 }} />
+                <div key={`path-${index}`} style={{ ...styles.pathPoint, left: point.x - 9, top: point.y - 9 }}>
+                  {index === 0 ? "A" : "B"}
+                </div>
               ))}
 
+              <div style={{ ...styles.playerAura, left: playerPos.x - 36, top: playerPos.y - 36 }} />
               <img
                 src="/images/player.png"
                 alt="player"
@@ -528,6 +1000,7 @@ export default function ShooterGame() {
                   top: playerPos.y - 25,
                 }}
               />
+              <div style={{ ...styles.playerNameTag, left: playerPos.x - 30, top: playerPos.y + 34 }}>YOU</div>
 
               <div
                 style={{
@@ -539,6 +1012,31 @@ export default function ShooterGame() {
                 }}
               />
 
+              {currentLevel.enemyShooter && (
+                <div
+                  style={{
+                    ...styles.enemyDangerLine,
+                    width: currentLevel.enemyShotRange || 520,
+                    left: enemyPos.x,
+                    top: enemyPos.y,
+                    transform: `rotate(${Math.atan2((currentLevel.enemyDangerPoint || currentLevel.player).y - enemyPos.y, (currentLevel.enemyDangerPoint || currentLevel.player).x - enemyPos.x)}rad)`,
+                  }}
+                />
+              )}
+
+              {renderBeam && (
+                <div
+                  style={{
+                    ...styles.renderBeamLine,
+                    ...(renderBeam.detected ? styles.renderBeamDetected : styles.renderBeamLost),
+                    width: renderBeam.range,
+                    left: playerPos.x,
+                    top: playerPos.y,
+                    transform: `rotate(${-renderBeam.angle}deg)`,
+                  }}
+                />
+              )}
+
               <div
                 style={{
                   ...styles.angleLine,
@@ -548,6 +1046,10 @@ export default function ShooterGame() {
                 }}
               />
 
+              <div style={{ ...styles.enemyAura, left: enemyPos.x - 40, top: enemyPos.y - 40 }} />
+              <div style={{ ...styles.enemyHpBarOuter, left: enemyPos.x - 34, top: enemyPos.y - 49 }}>
+                <div style={{ ...styles.enemyHpBarInner, width: `${Math.max(enemyHp, 0) / currentLevel.enemy.hp * 100}%` }} />
+              </div>
               <img
                 src="/images/enemy.png"
                 alt="enemy"
@@ -557,29 +1059,45 @@ export default function ShooterGame() {
                   top: enemyPos.y - 30,
                 }}
               />
+              <div style={{ ...styles.enemyNameTag, left: enemyPos.x - 34, top: enemyPos.y + 36 }}>ENEMY</div>
 
               {bullet && <div style={{ ...styles.bullet, left: bullet.x - 6, top: bullet.y - 6 }} />}
+              {enemyBullet && <div style={{ ...styles.enemyBullet, left: enemyBullet.x - 6, top: enemyBullet.y - 6 }} />}
 
-              <div style={styles.infoBox}>
-                <strong>Enemy HP:</strong> {enemyHp}/{currentLevel.enemy.hp}
-                <br />
-                <strong>Current Angle:</strong> {currentAngle}°
-                <br />
-                <strong>Range:</strong> {currentLevel.range}px
-                {DEV_MODE && (
-                  <>
-                    <br />
-                    <strong>Dev Mode:</strong> ON
-                  </>
-                )}
-                {currentLevel.movingEnemy && (
-                  <>
-                    <br />
-                    <strong>Enemy:</strong> Moving
-                  </>
-                )}
-              </div>
             </div>
+
+            <div style={styles.infoBox}>
+                <div style={styles.hudTitle}>MISSION HUD</div>
+                <div style={styles.hudRow}>
+                  <span>Player</span>
+                  <strong style={styles.playerHearts}>{playerHearts}</strong>
+                </div>
+                <div style={styles.hudRow}>
+                  <span>Enemy</span>
+                  <strong style={styles.enemyHearts}>{enemyHearts}</strong>
+                </div>
+                <div style={styles.hudGrid}>
+                  <div style={styles.hudMiniCard}>
+                    <span>ANGLE</span>
+                    <strong>{currentAngle}°</strong>
+                  </div>
+                  <div style={styles.hudMiniCard}>
+                    <span>RANGE</span>
+                    <strong>{currentShotRange}px</strong>
+                  </div>
+                </div>
+                <div style={{ ...styles.renderStatusPill, ...(renderBeam?.locked ? styles.renderLockedPill : renderBeam ? styles.renderScanningPill : {}) }}>
+                  📡 {renderStatusText}
+                </div>
+                {currentLevel.renderAngle !== undefined && (
+                  <div style={styles.hudTip}>Suggested render angle: <strong>{currentLevel.renderAngle}°</strong></div>
+                )}
+                {currentLevel.enemyShooter && (
+                  <div style={styles.dangerTip}>⚠ Enemy fires on the red lane. Move first!</div>
+                )}
+                {DEV_MODE && <div style={styles.devPill}>DEV MODE</div>}
+              </div>
+
 
             <p style={styles.message}>{message}</p>
           </div>
@@ -588,22 +1106,13 @@ export default function ShooterGame() {
             <h2>Block Palette</h2>
 
             <div style={styles.angleBox}>
-              <label style={styles.label}>Angle 0–360°</label>
-              <input
-                style={styles.input}
-                type="number"
-                min="0"
-                max="360"
-                value={angleInput}
-                onChange={(e) => setAngleInput(e.target.value)}
-              />
-              <p style={styles.smallHelp}>Drag “Set Angle” after choosing a value.</p>
+              <p style={styles.smallHelp}>For moving enemies, drag “Render Ray” and type the angle. In the last levels, move first to dodge the enemy shot.</p>
             </div>
 
             <div style={styles.paletteList}>
               {paletteBlocks.map((block, index) => (
                 <DraggablePaletteBlock
-                  key={`${block.label}-${index}-${angleInput}`}
+                  key={`${block.label}-${index}-${block.angle ?? "none"}`}
                   id={`palette-${block.label}-${index}`}
                   block={block}
                 />
@@ -625,10 +1134,13 @@ export default function ShooterGame() {
                     setProgram={setProgram}
                     updateLoopTimes={updateLoopTimes}
                     updateMoveDirection={updateMoveDirection}
+                    updateBlockAngle={updateBlockAngle}
                   />
                 ))
               )}
             </DroppableArea>
+
+            <TrashZone />
 
             <div style={styles.actions}>
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
@@ -641,40 +1153,40 @@ export default function ShooterGame() {
         </div>
       </div>
 
-      {activeDrag && (
-        <div style={styles.dragPreview}>
-          {activeDrag.symbol} {activeDrag.label}
-        </div>
-      )}
+      <DragOverlay>
+        {activeDrag ? (
+          <div style={styles.dragOverlayBlock}>
+            {activeDrag.symbol || "⬚"} {activeDrag.label || activeDrag.type}
+          </div>
+        ) : null}
+      </DragOverlay>
     </DndContext>
   );
 }
 
 function DraggablePaletteBlock({ id, block }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id,
-    data: block,
+    data: { ...block, from: "palette" },
   });
 
   const style = {
     ...styles.dragBlock,
-    ...(block.type === "repeat" || block.type === "while" ? styles.repeatDragBlock : {}),
+    ...(block.type === "repeat" ? styles.repeatDragBlock : {}),
+    ...(block.type === "while" ? styles.whileDragBlock : {}),
     ...(block.type === "shoot" ? styles.shootDragBlock : {}),
-    ...(block.type === "move" ? styles.moveDragBlock : {}),
+    ...(block.type === "angle" ? styles.angleDragBlock : {}),
+    ...(block.type === "move" ? styles.directionDragBlock : {}),
+    ...(block.type === "render" ? styles.renderDragBlock : {}),
     ...(block.type === "true" ? styles.trueDragBlock : {}),
-    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
-    opacity: isDragging ? 0.4 : 1,
+    opacity: isDragging ? 0.35 : 1,
   };
 
-  return (
-    <button ref={setNodeRef} style={style} {...listeners} {...attributes}>
-      {block.symbol} {block.label}
-    </button>
-  );
+  return <button ref={setNodeRef} style={style} {...listeners} {...attributes}>{block.symbol} {block.label}</button>;
 }
 
 function DroppableArea({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({ id, data: { containerId: id } });
 
   return (
     <div ref={setNodeRef} style={{ ...styles.dropZone, ...(isOver ? styles.dropZoneActive : {}) }}>
@@ -683,13 +1195,47 @@ function DroppableArea({ id, children }) {
   );
 }
 
-function ProgramBlock({ block, setProgram, updateLoopTimes, updateMoveDirection }) {
+function TrashZone() {
+  const { setNodeRef, isOver } = useDroppable({ id: "trash-zone" });
+  return (
+    <div ref={setNodeRef} style={{ ...styles.trashZone, ...(isOver ? styles.trashZoneActive : {}) }}>
+      🗑 Drag a program block here, or drag it outside the program, to remove it.
+    </div>
+  );
+}
+
+function ProgramBlock({ block, setProgram, updateLoopTimes, updateMoveDirection, updateBlockAngle }) {
+  const { attributes, listeners, setNodeRef: setDraggableRef, isDragging } = useDraggable({
+    id: `program-${block.id}`,
+    data: { ...block, from: "program", blockId: block.id },
+  });
+
+  const { setNodeRef: setDroppableRef, isOver } = useDroppable({
+    id: `program-drop-${block.id}`,
+    data: { type: "program-block", blockId: block.id },
+  });
+
+  const setBlockRefs = (node) => {
+    setDraggableRef(node);
+    setDroppableRef(node);
+  };
+
+  const dragStyle = {
+    opacity: isDragging ? 0.35 : 1,
+    outline: isOver ? "2px solid #2563eb" : "none",
+    boxShadow: isOver ? "0 0 0 4px rgba(37,99,235,.15)" : undefined,
+  };
+
+  const dragHandle = (
+    <span style={styles.dragHandle} title="Drag block" {...listeners} {...attributes}>☰</span>
+  );
   if (block.type === "repeat" || block.type === "while") {
     const isWhile = block.type === "while";
 
     return (
-      <div style={isWhile ? styles.programWhileBlock : styles.programRepeatBlock}>
+      <div ref={setBlockRefs} style={{ ...(isWhile ? styles.programWhileBlock : styles.programRepeatBlock), ...dragStyle }}>
         <div style={isWhile ? styles.whileHeader : styles.repeatHeader}>
+          {dragHandle}
           {isWhile ? (
   <>♾️ While</>
 ) : (
@@ -733,6 +1279,7 @@ function ProgramBlock({ block, setProgram, updateLoopTimes, updateMoveDirection 
                 setProgram={setProgram}
                 updateLoopTimes={updateLoopTimes}
                 updateMoveDirection={updateMoveDirection}
+                updateBlockAngle={updateBlockAngle}
               />
             ))
           )}
@@ -743,7 +1290,8 @@ function ProgramBlock({ block, setProgram, updateLoopTimes, updateMoveDirection 
 
   if (block.type === "move") {
     return (
-      <div style={{ ...styles.programBlock, ...styles.moveProgramBlock }}>
+      <div ref={setBlockRefs} style={{ ...styles.programBlock, ...styles.moveProgramBlock, ...dragStyle }}>
+        {dragHandle}
         🚶 Move{" "}
         <select
           value={block.direction || "right"}
@@ -761,22 +1309,57 @@ function ProgramBlock({ block, setProgram, updateLoopTimes, updateMoveDirection 
     );
   }
 
+
+
+  if (block.type === "angle" || block.type === "render") {
+    const isRender = block.type === "render";
+
+    return (
+      <div
+        ref={setBlockRefs}
+        style={{
+          ...styles.programBlock,
+          ...(isRender ? styles.renderProgramBlock : styles.angleProgramBlock),
+          ...dragStyle,
+        }}
+      >
+        {dragHandle}
+        {block.symbol} {block.label}{" "}
+        <input
+          type="number"
+          value={block.angle ?? 45}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) =>
+            setProgram((prev) => updateBlockAngle(prev, block.id, e.target.value))
+          }
+          style={styles.angleInputInline}
+        />
+        <span>°</span>
+      </div>
+    );
+  }
+
   return (
     <div
+      ref={setBlockRefs}
       style={{
         ...styles.programBlock,
         ...(block.type === "shoot" ? styles.shootProgramBlock : {}),
         ...(block.type === "angle" ? styles.angleProgramBlock : {}),
+        ...(block.type === "render" ? styles.renderProgramBlock : {}),
         ...(block.type === "true" ? styles.trueProgramBlock : {}),
+        ...dragStyle,
       }}
     >
+      {dragHandle}
       {block.symbol} {block.label}
     </div>
   );
 }
 
 function InlineDropZone({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({ id, data: { containerId: id } });
 
   return (
     <div ref={setNodeRef} style={{ ...styles.inlineDropZone, ...(isOver ? styles.inlineDropZoneActive : {}) }}>
@@ -800,7 +1383,7 @@ function InlineBlock({ block }) {
 }
 
 function RepeatDropZone({ id, children, isWhile = false }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({ id, data: { containerId: id } });
 
   return (
     <div
@@ -817,18 +1400,29 @@ function RepeatDropZone({ id, children, isWhile = false }) {
 }
 
 const styles = {
-  page: { minHeight: "100vh", background: "linear-gradient(135deg, #eef2ff, #f8fafc)", color: "#1f2937", padding: "30px", fontFamily: "Arial, sans-serif" },
-  header: { textAlign: "center", marginBottom: "25px" },
+  page: { minHeight: "100vh", background: "radial-gradient(circle at top left, #1e3a8a 0, #0f172a 38%, #020617 100%)", color: "#e5e7eb", padding: "30px", fontFamily: "Arial, sans-serif" },
+  header: { textAlign: "center", marginBottom: "25px", color: "white" },
   devModeBox: { display: "flex", justifyContent: "center", alignItems: "center", gap: "12px", marginTop: "15px", flexWrap: "wrap" },
+  unlockOverlay: { position: "fixed", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(2,6,23,.62)", backdropFilter: "blur(5px)", zIndex: 9998, padding: "20px" },
+  unlockPopup: { position: "relative", width: "min(430px, 92vw)", background: "radial-gradient(circle at 50% 0%, rgba(34,211,238,.28), rgba(15,23,42,.98) 48%, #020617 100%)", border: "1px solid rgba(103,232,249,.55)", boxShadow: "0 0 42px rgba(34,211,238,.35), 0 30px 80px rgba(0,0,0,.55)", borderRadius: "28px", padding: "34px 28px 28px", textAlign: "center", color: "#e0f2fe", overflow: "hidden" },
+  unlockCloseBtn: { position: "absolute", right: "14px", top: "12px", width: "32px", height: "32px", borderRadius: "50%", border: "1px solid rgba(148,163,184,.35)", background: "rgba(15,23,42,.8)", color: "#e5e7eb", cursor: "pointer", fontSize: "22px", lineHeight: "26px", fontWeight: "bold" },
+  unlockIcon: { width: "86px", height: "86px", margin: "0 auto 14px", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "46px", background: "rgba(8,145,178,.24)", border: "1px solid rgba(103,232,249,.5)", boxShadow: "0 0 28px rgba(34,211,238,.45)" },
+  unlockKicker: { color: "#67e8f9", fontSize: "13px", fontWeight: "900", letterSpacing: "2px", marginBottom: "6px" },
+  unlockTitle: { margin: "0 0 10px", fontSize: "34px", color: "white", textShadow: "0 0 18px rgba(34,211,238,.55)" },
+  unlockText: { margin: "0 auto", color: "#cbd5e1", lineHeight: 1.5, maxWidth: "340px", fontSize: "15px" },
+  unlockHint: { margin: "18px auto 0", display: "inline-block", padding: "9px 13px", borderRadius: "999px", background: "rgba(34,197,94,.16)", border: "1px solid rgba(134,239,172,.28)", color: "#bbf7d0", fontWeight: "900", fontSize: "13px" },
   devModeLabel: { background: "#111827", color: "white", padding: "10px 14px", borderRadius: "12px", fontWeight: "bold", cursor: "pointer", display: "flex", alignItems: "center", gap: "8px" },
   devModeBadge: { background: "#fef3c7", color: "#92400e", padding: "8px 12px", borderRadius: "999px", fontWeight: "bold", fontSize: "14px" },
   levelButtons: { display: "flex", justifyContent: "center", gap: "10px", marginTop: "15px", flexWrap: "wrap" },
-  levelBtn: { background: "#e5e7eb", color: "#1f2937", border: "none", padding: "10px 16px", borderRadius: "10px", cursor: "pointer", fontWeight: "bold" },
-  activeLevelBtn: { background: "#2563eb", color: "white", border: "none", padding: "10px 16px", borderRadius: "10px", cursor: "pointer", fontWeight: "bold" },
-  lockedLevelBtn: { background: "#d1d5db", color: "#6b7280", border: "none", padding: "10px 16px", borderRadius: "10px", cursor: "not-allowed", fontWeight: "bold" },
-  layout: { display: "grid", gridTemplateColumns: "1fr 320px 420px", gap: "24px", alignItems: "flex-start" },
-  gameCard: { background: "white", padding: "25px", borderRadius: "22px", boxShadow: "0 12px 30px rgba(0,0,0,0.12)" },
-  gameArea: { width: "650px", height: "430px", maxWidth: "100%", background: "#dbeafe", border: "3px solid #93c5fd", borderRadius: "18px", position: "relative", overflow: "hidden", margin: "0 auto" },
+  levelBtn: { background: "rgba(255,255,255,.12)", color: "#e5e7eb", border: "1px solid rgba(148,163,184,.35)", padding: "10px 16px", borderRadius: "999px", cursor: "pointer", fontWeight: "bold", backdropFilter: "blur(10px)" },
+  activeLevelBtn: { background: "linear-gradient(135deg, #06b6d4, #2563eb)", color: "white", border: "1px solid rgba(255,255,255,.35)", padding: "10px 16px", borderRadius: "999px", cursor: "pointer", fontWeight: "bold", boxShadow: "0 0 22px rgba(37,99,235,.55)" },
+  lockedLevelBtn: { background: "rgba(15,23,42,.65)", color: "#64748b", border: "1px solid rgba(100,116,139,.3)", padding: "10px 16px", borderRadius: "999px", cursor: "not-allowed", fontWeight: "bold" },
+  layout: { display: "grid", gridTemplateColumns: "minmax(650px, 1fr) 320px 420px", gap: "24px", alignItems: "flex-start" },
+  gameCard: { background: "rgba(15,23,42,.78)", padding: "25px", borderRadius: "26px", boxShadow: "0 24px 60px rgba(0,0,0,.45)", border: "1px solid rgba(148,163,184,.25)", backdropFilter: "blur(14px)" },
+  gameArea: { width: "650px", height: "430px", maxWidth: "100%", background: "radial-gradient(circle at 70% 20%, rgba(14,165,233,.28), transparent 25%), linear-gradient(135deg, #0f172a, #111827 55%, #020617)", border: "2px solid rgba(56,189,248,.55)", borderRadius: "22px", position: "relative", overflow: "hidden", margin: "0 auto", boxShadow: "inset 0 0 40px rgba(14,165,233,.16), 0 0 35px rgba(14,165,233,.18)" },
+  arenaGrid: { position: "absolute", inset: 0, backgroundImage: "linear-gradient(rgba(148,163,184,.13) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,.13) 1px, transparent 1px)", backgroundSize: "40px 40px", opacity: .7, zIndex: 0 },
+  arenaGlowTop: { position: "absolute", left: "-80px", top: "-80px", width: "240px", height: "240px", borderRadius: "50%", background: "rgba(34,211,238,.16)", filter: "blur(8px)", zIndex: 0 },
+  arenaGlowBottom: { position: "absolute", right: "-100px", bottom: "-100px", width: "260px", height: "260px", borderRadius: "50%", background: "rgba(239,68,68,.12)", filter: "blur(10px)", zIndex: 0 },
  player: {
   position: "absolute",
   width: "60px",
@@ -843,19 +1437,43 @@ enemy: {
   width: "60px",
   height: "60px",
   objectFit: "contain",
-  zIndex: 3,
+  zIndex: 5,
   transition: "left 0.12s linear, top 0.12s linear",
 },
-  bullet: { position: "absolute", width: "12px", height: "12px", borderRadius: "50%", background: "#ef4444", boxShadow: "0 0 12px rgba(239,68,68,0.9)", zIndex: 4 },
-  angleLine: { position: "absolute", width: "120px", height: "4px", background: "#111827", transformOrigin: "left center", zIndex: 2 },
-  rangeLine: { position: "absolute", height: "2px", background: "rgba(17,24,39,0.22)", transformOrigin: "left center", zIndex: 1 },
-  pathPoint: { position: "absolute", width: "10px", height: "10px", borderRadius: "50%", background: "rgba(124,58,237,0.75)", zIndex: 1 },
-  infoBox: { position: "absolute", left: "15px", top: "15px", background: "rgba(255,255,255,0.9)", padding: "10px 14px", borderRadius: "12px", fontSize: "15px" },
-  panel: { background: "white", padding: "25px", borderRadius: "22px", boxShadow: "0 12px 30px rgba(0,0,0,0.12)" },
-  angleBox: { background: "#eef2ff", border: "1px solid #c7d2fe", padding: "15px", borderRadius: "16px", marginBottom: "15px" },
+  playerAura: { position: "absolute", width: "72px", height: "72px", borderRadius: "50%", background: "radial-gradient(circle, rgba(34,211,238,.28), rgba(34,211,238,.04) 62%, transparent 70%)", border: "1px solid rgba(34,211,238,.25)", zIndex: 2 },
+  enemyAura: { position: "absolute", width: "80px", height: "80px", borderRadius: "50%", background: "radial-gradient(circle, rgba(248,113,113,.28), rgba(248,113,113,.04) 62%, transparent 70%)", border: "1px solid rgba(248,113,113,.28)", zIndex: 2 },
+  playerNameTag: { position: "absolute", minWidth: "60px", textAlign: "center", color: "#67e8f9", fontSize: "11px", fontWeight: "900", letterSpacing: "1px", zIndex: 6, textShadow: "0 0 8px rgba(34,211,238,.8)" },
+  enemyNameTag: { position: "absolute", minWidth: "68px", textAlign: "center", color: "#fca5a5", fontSize: "11px", fontWeight: "900", letterSpacing: "1px", zIndex: 6, textShadow: "0 0 8px rgba(239,68,68,.8)" },
+  enemyHpBarOuter: { position: "absolute", width: "68px", height: "8px", borderRadius: "999px", overflow: "hidden", background: "rgba(15,23,42,.8)", border: "1px solid rgba(248,113,113,.6)", zIndex: 7 },
+  enemyHpBarInner: { height: "100%", background: "linear-gradient(90deg, #fb7185, #ef4444)", borderRadius: "999px", transition: "width .18s ease" },
+  bullet: { position: "absolute", width: "12px", height: "12px", borderRadius: "50%", background: "#22d3ee", boxShadow: "0 0 14px rgba(34,211,238,.95), 0 0 28px rgba(34,211,238,.45)", zIndex: 8 },
+  enemyBullet: { position: "absolute", width: "13px", height: "13px", borderRadius: "50%", background: "#ef4444", boxShadow: "0 0 15px rgba(239,68,68,1), 0 0 32px rgba(239,68,68,.55)", zIndex: 8 },
+  angleLine: { position: "absolute", width: "130px", height: "3px", background: "linear-gradient(90deg, #e0f2fe, transparent)", transformOrigin: "left center", zIndex: 3, boxShadow: "0 0 10px rgba(224,242,254,.6)" },
+  rangeLine: { position: "absolute", height: "2px", background: "rgba(148,163,184,.24)", transformOrigin: "left center", zIndex: 1 },
+  enemyDangerLine: { position: "absolute", height: "7px", background: "linear-gradient(90deg, rgba(239,68,68,.75), rgba(239,68,68,.08))", transformOrigin: "left center", zIndex: 1, boxShadow: "0 0 18px rgba(239,68,68,.55)", borderRadius: "999px" },
+  renderBeamLine: { position: "absolute", height: "6px", transformOrigin: "left center", zIndex: 4, boxShadow: "0 0 18px rgba(8,145,178,.7)", borderRadius: "999px" },
+  renderBeamDetected: { background: "linear-gradient(90deg, rgba(34,211,238,.95), rgba(59,130,246,.15))" },
+  renderBeamLost: { background: "linear-gradient(90deg, rgba(248,113,113,.8), rgba(248,113,113,.1))" },
+  pathLine: { position: "absolute", height: "3px", background: "linear-gradient(90deg, rgba(168,85,247,.7), rgba(34,211,238,.7))", transformOrigin: "left center", zIndex: 1, boxShadow: "0 0 12px rgba(168,85,247,.45)" },
+  pathPoint: { position: "absolute", width: "18px", height: "18px", borderRadius: "50%", background: "rgba(124,58,237,.95)", color: "white", fontSize: "10px", fontWeight: "900", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2, boxShadow: "0 0 14px rgba(168,85,247,.65)", border: "1px solid rgba(255,255,255,.55)" },
+  infoBox: { margin: "16px auto 0", maxWidth: "650px", background: "rgba(2,6,23,.74)", color: "#e5e7eb", padding: "14px", borderRadius: "18px", fontSize: "13px", border: "1px solid rgba(56,189,248,.35)", boxShadow: "0 12px 30px rgba(0,0,0,.28)", backdropFilter: "blur(10px)" },
+  hudTitle: { fontSize: "12px", fontWeight: "900", letterSpacing: "1.5px", color: "#67e8f9", marginBottom: "8px" },
+  hudRow: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "5px 0", borderBottom: "1px solid rgba(148,163,184,.18)" },
+  playerHearts: { color: "#22d3ee", letterSpacing: "2px" },
+  enemyHearts: { color: "#fb7185", letterSpacing: "2px" },
+  hudGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", marginTop: "10px" },
+  hudMiniCard: { background: "rgba(15,23,42,.72)", border: "1px solid rgba(148,163,184,.22)", borderRadius: "12px", padding: "8px", display: "grid", gap: "3px" },
+  renderStatusPill: { marginTop: "10px", padding: "8px 10px", borderRadius: "999px", background: "rgba(100,116,139,.25)", color: "#cbd5e1", fontWeight: "900", textAlign: "center", fontSize: "12px", letterSpacing: ".5px" },
+  renderLockedPill: { background: "rgba(34,197,94,.18)", color: "#86efac", boxShadow: "0 0 14px rgba(34,197,94,.2)" },
+  renderScanningPill: { background: "rgba(8,145,178,.2)", color: "#67e8f9", boxShadow: "0 0 14px rgba(8,145,178,.24)" },
+  hudTip: { marginTop: "8px", color: "#c4b5fd", fontSize: "12px" },
+  dangerTip: { marginTop: "8px", background: "rgba(239,68,68,.16)", color: "#fecaca", border: "1px solid rgba(239,68,68,.28)", padding: "7px", borderRadius: "10px", fontSize: "12px", fontWeight: "bold" },
+  devPill: { marginTop: "8px", display: "inline-block", background: "rgba(251,191,36,.14)", color: "#fde68a", border: "1px solid rgba(251,191,36,.25)", padding: "5px 8px", borderRadius: "999px", fontSize: "11px", fontWeight: "900" },
+  panel: { background: "rgba(15,23,42,.82)", color: "#e5e7eb", padding: "25px", borderRadius: "26px", boxShadow: "0 24px 60px rgba(0,0,0,.4)", border: "1px solid rgba(148,163,184,.22)", backdropFilter: "blur(14px)" },
+  angleBox: { background: "rgba(8,145,178,.12)", border: "1px solid rgba(34,211,238,.22)", padding: "15px", borderRadius: "16px", marginBottom: "15px" },
   label: { display: "block", fontWeight: "bold", marginBottom: "6px" },
   input: { width: "100%", padding: "11px", marginBottom: "10px", borderRadius: "10px", border: "1px solid #c7d2fe" },
-  smallHelp: { color: "#6b7280", fontSize: "14px" },
+  smallHelp: { color: "#cbd5e1", fontSize: "14px" },
   paletteList: { display: "grid", gap: "12px" },
   dragBlock: { width: "100%", background: "#2563eb", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "grab", fontWeight: "bold", textAlign: "left", boxShadow: "0 5px 0 #1d4ed8", touchAction: "none" },
   repeatDragBlock: { background: "#f97316", boxShadow: "0 5px 0 #c2410c" },
@@ -863,16 +1481,19 @@ enemy: {
   moveDragBlock: { background: "#059669", boxShadow: "0 5px 0 #047857" },
   directionDragBlock: { background: "#0d9488", boxShadow: "0 5px 0 #0f766e" },
   trueDragBlock: { background: "#7c3aed", boxShadow: "0 5px 0 #5b21b6" },
-  dropZone: { minHeight: "430px", background: "#f9fafb", border: "2px dashed #cbd5e1", borderRadius: "16px", padding: "16px", marginBottom: "20px" },
+  renderDragBlock: { background: "#0891b2", boxShadow: "0 5px 0 #0e7490" },
+  dropZone: { minHeight: "430px", background: "rgba(2,6,23,.38)", border: "2px dashed rgba(148,163,184,.35)", borderRadius: "16px", padding: "16px", marginBottom: "20px" },
   dropZoneActive: { background: "#dbeafe", borderColor: "#2563eb" },
-  emptyProgram: { color: "#6b7280", textAlign: "center", fontWeight: "bold" },
+  emptyProgram: { color: "#94a3b8", textAlign: "center", fontWeight: "bold" },
   programBlock: { background: "#dbeafe", color: "#1e40af", padding: "10px 12px", borderRadius: "12px", marginBottom: "10px", fontWeight: "bold" },
   shootProgramBlock: { background: "#fee2e2", color: "#991b1b" },
   angleProgramBlock: { background: "#eef2ff", color: "#3730a3" },
   moveProgramBlock: { background: "#d1fae5", color: "#065f46", display: "flex", alignItems: "center", gap: "10px" },
   moveSelect: { background: "white", color: "#065f46", border: "1px solid #10b981", borderRadius: "8px", padding: "6px 10px", fontWeight: "bold", cursor: "pointer" },
+  angleInputInline: { width: "72px", background: "white", color: "#155e75", border: "1px solid #0891b2", borderRadius: "8px", padding: "6px 8px", fontWeight: "bold", textAlign: "center" },
   directionProgramBlock: { background: "#ccfbf1", color: "#115e59" },
   trueProgramBlock: { background: "#ede9fe", color: "#5b21b6" },
+  renderProgramBlock: { background: "#cffafe", color: "#155e75" },
   programRepeatBlock: { background: "#fff7ed", borderLeft: "7px solid #f97316", borderRadius: "14px", padding: "12px", marginBottom: "12px" },
   programWhileBlock: { background: "#f5f3ff", borderLeft: "7px solid #7c3aed", borderRadius: "14px", padding: "12px", marginBottom: "12px" },
   repeatHeader: { color: "#9a3412", fontWeight: "bold", marginBottom: "10px" },
@@ -892,7 +1513,11 @@ enemy: {
   runBtn: { flex: 1, background: "#16a34a", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "pointer", fontWeight: "bold" },
   stopBtn: { flex: 1, background: "#dc2626", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "pointer", fontWeight: "bold" },
   clearBtn: { flex: 1, background: "#6b7280", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "pointer", fontWeight: "bold" },
-  message: { textAlign: "center", fontSize: "19px", fontWeight: "bold", marginTop: "18px" },
-  backLink: { color: "#2563eb", fontWeight: "bold" },
+  message: { textAlign: "center", fontSize: "19px", fontWeight: "bold", marginTop: "18px", color: "#e0f2fe", minHeight: "26px", textShadow: "0 0 12px rgba(14,165,233,.4)" },
+  backLink: { color: "#67e8f9", fontWeight: "bold" },
   dragPreview: { position: "fixed", left: "20px", bottom: "20px", background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", pointerEvents: "none", zIndex: 9999 },
+  dragHandle: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: "24px", height: "24px", marginRight: "8px", borderRadius: "7px", background: "rgba(255,255,255,.45)", cursor: "grab", userSelect: "none", touchAction: "none", flexShrink: 0 },
+  trashZone: { marginTop: "12px", marginBottom: "18px", padding: "13px", borderRadius: "14px", border: "2px dashed rgba(239,68,68,.55)", background: "#fee2e2", color: "#991b1b", textAlign: "center", fontWeight: "bold", fontSize: "14px" },
+  trashZoneActive: { background: "#fecaca", borderColor: "#ef4444", color: "#7f1d1d" },
+  dragOverlayBlock: { background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", boxShadow: "0 12px 30px rgba(0,0,0,.35)", pointerEvents: "none", maxWidth: "260px", whiteSpace: "nowrap" },
 };

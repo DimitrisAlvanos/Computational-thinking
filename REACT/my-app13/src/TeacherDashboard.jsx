@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { auth, db } from "./firebase";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import {
@@ -11,6 +11,64 @@ import {
   where,
 } from "firebase/firestore";
 
+const activityOptions = [
+  { value: "maze", label: "Maze Game", path: "/maze", icon: "🧩" },
+  { value: "custom-maze", label: "Custom Maze Game", path: "/maze", icon: "🧱", customType: "maze" },
+  { value: "artist", label: "Artist Game", path: "/artist-game", icon: "🎨" },
+  { value: "custom-artist", label: "Custom Artist Game", path: "/artist-game", icon: "🖌️", customType: "artist" },
+  { value: "miner", label: "Miner Game", path: "/miner-game", icon: "⛏️" },
+  { value: "custom-miner", label: "Custom Miner Game", path: "/miner-game", icon: "💎", customType: "miner" },
+  { value: "music", label: "Music Game", path: "/music-game", icon: "🎵" },
+  { value: "custom-music", label: "Custom Music Game", path: "/music-game", icon: "🎼", customType: "music" },
+  { value: "shooter", label: "Target Shooter", path: "/shooter-game", icon: "🎯" },
+  { value: "custom-shooter", label: "Custom Target Shooter", path: "/shooter-game", icon: "🔫", customType: "shooter" },
+];
+
+const defaultActivityText = {
+  maze: {
+    title: "Maze Game",
+    description: "Complete the maze activity.",
+  },
+  "custom-maze": {
+    title: "Custom Maze Game",
+    description: "Complete the custom maze challenge.",
+  },
+  artist: {
+    title: "Artist Game",
+    description: "Use programming blocks to draw a shape.",
+  },
+  "custom-artist": {
+    title: "Custom Artist Game",
+    description: "Complete the custom drawing challenge created by your teacher.",
+  },
+  miner: {
+    title: "Miner Game",
+    description: "Use blocks to collect all diamonds.",
+  },
+  "custom-miner": {
+    title: "Custom Miner Game",
+    description: "Complete the custom miner challenge.",
+  },
+  music: {
+    title: "Music Game",
+    description: "Build melodies using notes, repeat blocks and functions.",
+  },
+  "custom-music": {
+    title: "Custom Music Game",
+    description: "Recreate the custom melody created by your teacher.",
+  },
+  shooter: {
+    title: "Target Shooter",
+    description: "Use angles and repeat blocks to hit the target.",
+  },
+  "custom-shooter": {
+    title: "Custom Target Shooter",
+    description: "Complete the custom shooter challenge created by your teacher.",
+  },
+};
+
+const customGameTypes = ["maze", "miner", "artist", "music", "shooter"];
+
 export default function TeacherDashboard() {
   const [teacherName, setTeacherName] = useState("");
   const [teacherId, setTeacherId] = useState("");
@@ -19,8 +77,13 @@ export default function TeacherDashboard() {
   const [selectedClass, setSelectedClass] = useState("");
 
   const [activityType, setActivityType] = useState("maze");
-  const [customMinerGames, setCustomMinerGames] = useState([]);
-  const [customMazeGames, setCustomMazeGames] = useState([]);
+  const [customGames, setCustomGames] = useState({
+    maze: [],
+    miner: [],
+    artist: [],
+    music: [],
+    shooter: [],
+  });
   const [selectedCustomGame, setSelectedCustomGame] = useState("");
 
   const [title, setTitle] = useState("Maze Game");
@@ -28,6 +91,8 @@ export default function TeacherDashboard() {
 
   const [tasks, setTasks] = useState([]);
   const [status, setStatus] = useState("");
+  const [activityFilter, setActivityFilter] = useState("all");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -46,10 +111,13 @@ export default function TeacherDashboard() {
       setTeacherName(snap.data().name);
       setTeacherId(user.uid);
 
-      loadClasses(user.uid);
-      loadTasks(user.uid);
-      loadCustomMinerGames(user.uid);
-      loadCustomMazeGames(user.uid);
+      await Promise.all([
+        loadClasses(user.uid),
+        loadTasks(user.uid),
+        loadCustomGames(user.uid),
+      ]);
+
+      setLoading(false);
     });
 
     return () => unsub();
@@ -88,119 +156,104 @@ export default function TeacherDashboard() {
       }
     });
 
+    list.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
     setTasks(list);
   };
 
-  const loadCustomMinerGames = async (tid) => {
-    const q = query(
-      collection(db, "customGames"),
-      where("teacherId", "==", tid),
-      where("type", "==", "miner")
+  const loadCustomGames = async (tid) => {
+    const result = {
+      maze: [],
+      miner: [],
+      artist: [],
+      music: [],
+      shooter: [],
+    };
+
+    await Promise.all(
+      customGameTypes.map(async (type) => {
+        const q = query(
+          collection(db, "customGames"),
+          where("teacherId", "==", tid),
+          where("type", "==", type)
+        );
+
+        const snapshot = await getDocs(q);
+
+        snapshot.forEach((docSnap) => {
+          result[type].push({
+            id: docSnap.id,
+            ...docSnap.data(),
+          });
+        });
+
+        result[type].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      })
     );
 
-    const snapshot = await getDocs(q);
-    const list = [];
-
-    snapshot.forEach((docSnap) => {
-      list.push({
-        id: docSnap.id,
-        ...docSnap.data(),
-      });
-    });
-
-    setCustomMinerGames(list);
+    setCustomGames(result);
   };
 
-  const loadCustomMazeGames = async (tid) => {
-    const q = query(
-      collection(db, "customGames"),
-      where("teacherId", "==", tid),
-      where("type", "==", "maze")
-    );
+  const getActivityInfo = (type) => {
+    return activityOptions.find((a) => a.value === type) || {
+      label: type || "Activity",
+      path: "/maze",
+      icon: "📘",
+    };
+  };
 
-    const snapshot = await getDocs(q);
-    const list = [];
+  const getCustomType = (type) => {
+    return getActivityInfo(type).customType || "";
+  };
 
-    snapshot.forEach((docSnap) => {
-      list.push({
-        id: docSnap.id,
-        ...docSnap.data(),
-      });
-    });
+  const isCustomActivity = (type) => Boolean(getCustomType(type));
 
-    setCustomMazeGames(list);
+  const formatDate = (timestamp) => {
+    if (!timestamp) return "-";
+    return new Date(timestamp).toLocaleString("el-GR");
   };
 
   const handleActivityChange = (value) => {
     setActivityType(value);
     setSelectedCustomGame("");
 
-    if (value === "maze") {
-      setTitle("Maze Game");
-      setDescription("Complete the maze activity.");
-    } else if (value === "artist") {
-      setTitle("Artist Game");
-      setDescription("Use programming blocks to draw a shape.");
-    } else if (value === "miner") {
-      setTitle("Miner Game");
-      setDescription("Use blocks to collect all diamonds.");
-    } else if (value === "custom-miner") {
-      setTitle("Custom Miner Game");
-      setDescription("Complete the custom miner challenge.");
-      
+    const text = defaultActivityText[value] || defaultActivityText.maze;
+    setTitle(text.title);
+    setDescription(text.description);
+  };
 
-    } else if (value === "music") {
-      setTitle("Music Game");
-      setDescription("Build melodies using notes, repeat blocks and functions.");
-    
+  const handleCustomGameChange = (gameId) => {
+    setSelectedCustomGame(gameId);
 
+    const type = getCustomType(activityType);
+    const game = customGames[type]?.find((g) => g.id === gameId);
 
-    } else if (value === "shooter") {
-      setTitle("Target Shooter");
-      setDescription("Use angles and repeat blocks to hit the target.");
-
-    } else if (value === "custom-maze") {
-      setTitle("Custom Maze Game");
-      setDescription("Complete the custom maze challenge.");
-
+    if (game) {
+      setTitle(game.title || defaultActivityText[activityType].title);
+      setDescription(defaultActivityText[activityType].description);
     }
   };
 
   const assignTask = async () => {
-    if (!title || !description || !selectedClass) {
-      setStatus("⚠ Fill all fields");
+    if (!title.trim() || !description.trim() || !selectedClass) {
+      setStatus("⚠ Fill all fields before assigning the activity.");
       return;
     }
 
-    if (activityType === "custom-miner" && !selectedCustomGame) {
-      setStatus("⚠ Select a custom miner game.");
-      return;
-    }
-
-    if (activityType === "custom-maze" && !selectedCustomGame) {
-      setStatus("⚠ Select a custom maze game.");
+    if (isCustomActivity(activityType) && !selectedCustomGame) {
+      setStatus("⚠ Select a custom game first.");
       return;
     }
 
     const selectedClassData = classes.find((c) => c.id === selectedClass);
+    const activityInfo = getActivityInfo(activityType);
 
     await addDoc(collection(db, "tasks"), {
-      title,
-      description,
+      title: title.trim(),
+      description: description.trim(),
       activityType,
-      activityPath:
-        activityType === "maze" || activityType === "custom-maze"
-           ? "/maze"
-           : activityType === "artist"
-           ? "/artist-game"
-           : activityType === "music"
-           ? "/music-game"
-           : activityType === "shooter"
-           ? "/shooter-game"
-           : "/miner-game",
-
-      customGameId: activityType === "custom-miner" || activityType === "custom-maze" ? selectedCustomGame : "",
-
+      activityPath: activityInfo.path,
+      customGameId: isCustomActivity(activityType) ? selectedCustomGame : "",
+      customGameType: getCustomType(activityType),
       assignedBy: teacherId,
       assignedByName: teacherName,
       classId: selectedClass,
@@ -221,184 +274,288 @@ export default function TeacherDashboard() {
     window.location.href = "/login";
   };
 
+  const totalStudents = useMemo(() => {
+    return classes.reduce((sum, c) => sum + (c.students?.length || 0), 0);
+  }, [classes]);
+
+  const totalCustomGames = useMemo(() => {
+    return Object.values(customGames).reduce((sum, list) => sum + list.length, 0);
+  }, [customGames]);
+
+  const filteredTasks = useMemo(() => {
+    if (activityFilter === "all") return tasks;
+
+    if (activityFilter === "custom") {
+      return tasks.filter((t) => isCustomActivity(t.activityType));
+    }
+
+    return tasks.filter((t) => t.activityType === activityFilter || t.customGameType === activityFilter);
+  }, [tasks, activityFilter]);
+
+  const recentTasks = tasks.slice(0, 5);
+
+  const selectedClassName = classes.find((c) => c.id === selectedClass)?.name || "";
+  const selectedCustomType = getCustomType(activityType);
+  const selectedCustomList = selectedCustomType ? customGames[selectedCustomType] || [] : [];
+
+  if (loading) {
+    return (
+      <div style={styles.page}>
+        <div style={styles.loadingCard}>Loading teacher dashboard...</div>
+      </div>
+    );
+  }
+
   return (
     <div style={styles.page}>
-      <button onClick={handleLogout} style={styles.logout}>
-        Logout
-      </button>
+      <div style={styles.header}>
+        <div>
+          <p style={styles.eyebrow}>Logic Builders</p>
+          <h1 style={styles.title}>Teacher Dashboard</h1>
+          <p style={styles.subtitle}>Welcome back, {teacherName || "Teacher"}</p>
+        </div>
 
-      <h1>Teacher Dashboard</h1>
-      <p>Welcome, {teacherName}</p>
-
-      <div style={styles.topActions}>
-        <button
-          style={styles.navBtn}
-          onClick={() => (window.location.href = "/teacher-classes")}
-        >
-          My Classes
+        <button onClick={handleLogout} style={styles.logout}>
+          Logout
         </button>
-
-        <button
-          style={{ ...styles.navBtn, marginLeft: "10px" }}
-          onClick={() => (window.location.href = "/teacher-progress")}
-        >
-          Progress Reports
-        </button>
-
-        <button
-          style={{ ...styles.navBtn, marginLeft: "10px" }}
-          onClick={() => (window.location.href = "/miner-builder")}
-        >
-          Create Miner Game
-        </button>
-
-
-        <button
-           style={{ ...styles.navBtn, marginLeft: "10px" }}
-         onClick={() => (window.location.href = "/maze-builder")}
-         >
-           Create Maze Game
-           </button>
       </div>
 
-      <div style={styles.card}>
-        <h2>Assign Activity to Class</h2>
-        <p>Choose an activity and assign it to one of your classes.</p>
+      <div style={styles.statsGrid}>
+        <div style={styles.statCard}>
+          <span style={styles.statIcon}>🏫</span>
+          <p style={styles.statLabel}>Total Classes</p>
+          <h2 style={styles.statNumber}>{classes.length}</h2>
+        </div>
 
-        <label style={styles.label}>Activity</label>
-        <select
-          style={styles.input}
-          value={activityType}
-          onChange={(e) => handleActivityChange(e.target.value)}
-        >
-          <option value="maze">Maze Game</option>
-          <option value="artist">Artist Game</option>
-          <option value="miner">Miner Game</option>
-          <option value="custom-miner">Custom Miner Game</option>
-          <option value="music">Music Game</option>
-          <option value="shooter">Target Shooter</option>
-          <option value="custom-maze">Custom Maze Game</option>
-        </select>
+        <div style={styles.statCard}>
+          <span style={styles.statIcon}>👨‍🎓</span>
+          <p style={styles.statLabel}>Total Students</p>
+          <h2 style={styles.statNumber}>{totalStudents}</h2>
+        </div>
 
-        {activityType === "custom-miner" && (
-          <>
-            <label style={styles.label}>Select Custom Miner Game</label>
-            <select
-              style={styles.input}
-              value={selectedCustomGame}
-              onChange={(e) => {
-                const gameId = e.target.value;
-                setSelectedCustomGame(gameId);
+        <div style={styles.statCard}>
+          <span style={styles.statIcon}>📌</span>
+          <p style={styles.statLabel}>Assigned Activities</p>
+          <h2 style={styles.statNumber}>{tasks.length}</h2>
+        </div>
 
-                const game = customMinerGames.find((g) => g.id === gameId);
-
-                if (game) {
-                  setTitle(game.title);
-                  setDescription("Custom miner challenge created by teacher.");
-                }
-              }}
-            >
-              <option value="">Select custom game</option>
-
-              {customMinerGames.map((game) => (
-                <option key={game.id} value={game.id}>
-                  {game.title}
-                </option>
-              ))}
-            </select>
-          </>
-        )}
-
-
-
-
-        {activityType === "custom-maze" && (
-           <>
-           <label style={styles.label}>Select Custom Maze Game</label>
-             <select
-             style={styles.input}
-               value={selectedCustomGame}
-               onChange={(e) => {
-                 const gameId = e.target.value;
-               setSelectedCustomGame(gameId);
-
-               const game = customMazeGames.find((g) => g.id === gameId);
-
-            if (game) {
-             setTitle(game.title);
-             setDescription("Custom maze challenge created by teacher.");
-              }
-             }}
-              >
-                  <option value="">Select custom maze game</option>
-
-                 {customMazeGames.map((game) => (
-                   <option key={game.id} value={game.id}>
-                 {game.title}
-                 </option>
-                 ))}
-                 </select>
-                </>
-        )}
-
-        <label style={styles.label}>Task Title</label>
-        <input
-          style={styles.input}
-          type="text"
-          placeholder="Task title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-
-        <label style={styles.label}>Description</label>
-        <textarea
-          style={styles.textarea}
-          placeholder="Task description"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-        />
-
-        <label style={styles.label}>Class</label>
-        <select
-          style={styles.input}
-          value={selectedClass}
-          onChange={(e) => setSelectedClass(e.target.value)}
-        >
-          <option value="">Select class</option>
-
-          {classes.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-
-        <button style={styles.primaryBtn} onClick={assignTask}>
-          Assign Activity
-        </button>
-
-        {status && <p style={styles.status}>{status}</p>}
+        <div style={styles.statCard}>
+          <span style={styles.statIcon}>🛠️</span>
+          <p style={styles.statLabel}>Custom Games</p>
+          <h2 style={styles.statNumber}>{totalCustomGames}</h2>
+        </div>
       </div>
 
-      <div style={styles.card}>
-        <h2>Activities You Assigned</h2>
+      <div style={styles.quickActionsCard}>
+        <div>
+          <h2 style={styles.sectionTitle}>Quick Actions</h2>
+          <p style={styles.muted}>Manage classes, view progress or create your own games.</p>
+        </div>
 
-        {tasks.length === 0 ? (
-          <p>No activities assigned yet.</p>
-        ) : (
-          <ul style={styles.taskList}>
-            {tasks.map((t) => (
-              <li key={t.id} style={styles.taskItem}>
-                <strong>{t.title}</strong>
-                <br />
-                {t.description}
-                <br />
-                <small>
-                  Class: {t.className} | Type: {t.activityType}
-                </small>
-              </li>
+        <div style={styles.quickActions}>
+          <button style={styles.navBtn} onClick={() => (window.location.href = "/teacher-classes")}>
+            My Classes
+          </button>
+
+          <button style={styles.navBtn} onClick={() => (window.location.href = "/teacher-progress")}>
+            Progress Reports
+          </button>
+
+          <button style={styles.navBtn} onClick={() => (window.location.href = "/maze-builder")}>
+            Create Maze Game
+          </button>
+
+          <button style={styles.navBtn} onClick={() => (window.location.href = "/miner-builder")}>
+            Create Miner Game
+          </button>
+
+          <button style={styles.navBtn} onClick={() => (window.location.href = "/artist-builder")}>
+            Create Artist Game
+          </button>
+
+          <button style={styles.navBtn} onClick={() => (window.location.href = "/music-builder")}>
+            Create Music Game
+          </button>
+
+          <button style={styles.navBtn} onClick={() => (window.location.href = "/shooter-builder")}>
+            Create Shooter Game
+          </button>
+        </div>
+      </div>
+
+      <div style={styles.mainGrid}>
+        <div style={styles.card}>
+          <div style={styles.cardHeader}>
+            <div>
+              <h2 style={styles.sectionTitle}>Assign Activity</h2>
+              <p style={styles.muted}>Choose an activity and assign it to one of your classes.</p>
+            </div>
+            <span style={styles.badge}>{getActivityInfo(activityType).icon} {getActivityInfo(activityType).label}</span>
+          </div>
+
+          <label style={styles.label}>Activity</label>
+          <select
+            style={styles.input}
+            value={activityType}
+            onChange={(e) => handleActivityChange(e.target.value)}
+          >
+            {activityOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
             ))}
-          </ul>
+          </select>
+
+          {isCustomActivity(activityType) && (
+            <>
+              <label style={styles.label}>Select {getActivityInfo(activityType).label}</label>
+              <select
+                style={styles.input}
+                value={selectedCustomGame}
+                onChange={(e) => handleCustomGameChange(e.target.value)}
+              >
+                <option value="">Select custom game</option>
+                {selectedCustomList.map((game) => (
+                  <option key={game.id} value={game.id}>
+                    {game.title}
+                  </option>
+                ))}
+              </select>
+
+              {selectedCustomList.length === 0 && (
+                <p style={styles.previewText}>No custom {selectedCustomType} games yet. Create one first from Quick Actions.</p>
+              )}
+            </>
+          )}
+
+          <label style={styles.label}>Task Title</label>
+          <input
+            style={styles.input}
+            type="text"
+            placeholder="Task title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+
+          <label style={styles.label}>Description</label>
+          <textarea
+            style={styles.textarea}
+            placeholder="Task description"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+
+          <label style={styles.label}>Class</label>
+          <select
+            style={styles.input}
+            value={selectedClass}
+            onChange={(e) => setSelectedClass(e.target.value)}
+          >
+            <option value="">Select class</option>
+            {classes.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          {selectedClassName && (
+            <p style={styles.previewText}>
+              This will be assigned to <strong>{selectedClassName}</strong>.
+            </p>
+          )}
+
+          <button style={styles.primaryBtn} onClick={assignTask}>
+            Assign Activity
+          </button>
+
+          {status && <p style={styles.status}>{status}</p>}
+        </div>
+
+        <div style={styles.card}>
+          <h2 style={styles.sectionTitle}>Recent Activity</h2>
+          <p style={styles.muted}>The latest activities you assigned.</p>
+
+          {recentTasks.length === 0 ? (
+            <div style={styles.emptyBox}>No recent activities yet.</div>
+          ) : (
+            <div style={styles.recentList}>
+              {recentTasks.map((task) => {
+                const info = getActivityInfo(task.activityType);
+
+                return (
+                  <div key={task.id} style={styles.recentItem}>
+                    <div style={styles.recentIcon}>{info.icon}</div>
+                    <div>
+                      <strong>{task.title}</strong>
+                      <p style={styles.recentText}>{task.className || "No class"}</p>
+                      <small style={styles.smallText}>{formatDate(task.createdAt)}</small>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div style={styles.card}>
+        <div style={styles.cardHeader}>
+          <div>
+            <h2 style={styles.sectionTitle}>Activities You Assigned</h2>
+            <p style={styles.muted}>Filter and review all assigned activities.</p>
+          </div>
+
+          <select
+            style={styles.filterSelect}
+            value={activityFilter}
+            onChange={(e) => setActivityFilter(e.target.value)}
+          >
+            <option value="all">All Activities</option>
+            <option value="maze">Maze</option>
+            <option value="miner">Miner</option>
+            <option value="artist">Artist</option>
+            <option value="music">Music</option>
+            <option value="shooter">Shooter</option>
+            <option value="custom">Custom Games</option>
+          </select>
+        </div>
+
+        {filteredTasks.length === 0 ? (
+          <div style={styles.emptyBox}>No activities found for this filter.</div>
+        ) : (
+          <div style={styles.activitiesGrid}>
+            {filteredTasks.map((task) => {
+              const info = getActivityInfo(task.activityType);
+
+              return (
+                <div key={task.id} style={styles.activityCard}>
+                  <div style={styles.activityTop}>
+                    <span style={styles.activityIcon}>{info.icon}</span>
+                    <span style={styles.activePill}>{task.status || "active"}</span>
+                  </div>
+
+                  <h3 style={styles.activityTitle}>{task.title}</h3>
+                  <p style={styles.activityDescription}>{task.description}</p>
+
+                  <div style={styles.activityMeta}>
+                    <span>Class</span>
+                    <strong>{task.className || "-"}</strong>
+                  </div>
+
+                  <div style={styles.activityMeta}>
+                    <span>Type</span>
+                    <strong>{info.label}</strong>
+                  </div>
+
+                  <div style={styles.activityMeta}>
+                    <span>Created</span>
+                    <strong>{formatDate(task.createdAt)}</strong>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </div>
@@ -413,32 +570,127 @@ const styles = {
     padding: "30px",
     fontFamily: "Arial, sans-serif",
   },
+  loadingCard: {
+    background: "white",
+    padding: "25px",
+    borderRadius: "18px",
+    boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
+  },
+  header: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "20px",
+    marginBottom: "25px",
+  },
+  eyebrow: {
+    color: "#2563eb",
+    fontWeight: "bold",
+    margin: 0,
+    letterSpacing: "0.5px",
+    textTransform: "uppercase",
+  },
+  title: {
+    margin: "6px 0",
+    fontSize: "34px",
+  },
+  subtitle: {
+    margin: 0,
+    color: "#6b7280",
+  },
   logout: {
-    float: "right",
     background: "#111827",
     color: "white",
     border: "none",
-    padding: "10px 16px",
-    borderRadius: "8px",
+    padding: "11px 18px",
+    borderRadius: "10px",
     cursor: "pointer",
   },
-  topActions: {
-    marginBottom: "20px",
+  statsGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+    gap: "18px",
+    marginBottom: "22px",
+  },
+  statCard: {
+    background: "white",
+    padding: "22px",
+    borderRadius: "18px",
+    boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
+  },
+  statIcon: {
+    fontSize: "28px",
+  },
+  statLabel: {
+    color: "#6b7280",
+    margin: "12px 0 4px",
+  },
+  statNumber: {
+    margin: 0,
+    fontSize: "32px",
+  },
+  quickActionsCard: {
+    background: "#111827",
+    color: "white",
+    padding: "22px",
+    borderRadius: "18px",
+    boxShadow: "0 4px 12px rgba(0,0,0,0.12)",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "20px",
+    marginBottom: "22px",
+    flexWrap: "wrap",
+  },
+  quickActions: {
+    display: "flex",
+    gap: "10px",
+    flexWrap: "wrap",
   },
   navBtn: {
-    background: "#4b5563",
+    background: "#2563eb",
     color: "white",
     border: "none",
-    padding: "10px 16px",
-    borderRadius: "8px",
+    padding: "11px 15px",
+    borderRadius: "10px",
     cursor: "pointer",
+    fontWeight: "bold",
+  },
+  mainGrid: {
+    display: "grid",
+    gridTemplateColumns: "minmax(300px, 2fr) minmax(260px, 1fr)",
+    gap: "22px",
+    marginBottom: "22px",
   },
   card: {
     background: "white",
     padding: "25px",
-    borderRadius: "16px",
+    borderRadius: "18px",
     boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
-    marginBottom: "25px",
+    marginBottom: "22px",
+  },
+  cardHeader: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: "15px",
+    marginBottom: "18px",
+    flexWrap: "wrap",
+  },
+  sectionTitle: {
+    margin: "0 0 6px",
+  },
+  muted: {
+    margin: 0,
+    color: "#6b7280",
+  },
+  badge: {
+    background: "#dbeafe",
+    color: "#1d4ed8",
+    padding: "8px 12px",
+    borderRadius: "999px",
+    fontWeight: "bold",
+    whiteSpace: "nowrap",
   },
   label: {
     display: "block",
@@ -449,36 +701,128 @@ const styles = {
     width: "100%",
     padding: "12px",
     marginBottom: "14px",
-    borderRadius: "8px",
+    borderRadius: "10px",
     border: "1px solid #d1d5db",
     boxSizing: "border-box",
+    background: "white",
   },
   textarea: {
     width: "100%",
     padding: "12px",
-    minHeight: "90px",
+    minHeight: "95px",
     marginBottom: "14px",
-    borderRadius: "8px",
+    borderRadius: "10px",
     border: "1px solid #d1d5db",
     boxSizing: "border-box",
+    resize: "vertical",
+  },
+  previewText: {
+    background: "#f9fafb",
+    padding: "12px",
+    borderRadius: "10px",
+    marginTop: "-4px",
   },
   primaryBtn: {
     background: "#2563eb",
     color: "white",
     border: "none",
-    padding: "12px 18px",
-    borderRadius: "8px",
+    padding: "13px 18px",
+    borderRadius: "10px",
     cursor: "pointer",
+    fontWeight: "bold",
+    width: "100%",
   },
   status: {
     color: "#2563eb",
     fontWeight: "bold",
     marginTop: "12px",
   },
-  taskList: {
-    paddingLeft: "20px",
+  recentList: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "12px",
+    marginTop: "18px",
   },
-  taskItem: {
-    marginBottom: "15px",
+  recentItem: {
+    display: "flex",
+    gap: "12px",
+    background: "#f9fafb",
+    padding: "12px",
+    borderRadius: "14px",
+  },
+  recentIcon: {
+    width: "42px",
+    height: "42px",
+    background: "#dbeafe",
+    borderRadius: "12px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    fontSize: "22px",
+    flexShrink: 0,
+  },
+  recentText: {
+    margin: "4px 0",
+    color: "#4b5563",
+  },
+  smallText: {
+    color: "#6b7280",
+  },
+  filterSelect: {
+    padding: "10px 12px",
+    borderRadius: "10px",
+    border: "1px solid #d1d5db",
+    background: "white",
+  },
+  emptyBox: {
+    background: "#f9fafb",
+    color: "#6b7280",
+    padding: "18px",
+    borderRadius: "14px",
+    marginTop: "15px",
+  },
+  activitiesGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+    gap: "16px",
+  },
+  activityCard: {
+    background: "#f9fafb",
+    padding: "18px",
+    borderRadius: "16px",
+    border: "1px solid #e5e7eb",
+  },
+  activityTop: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: "12px",
+  },
+  activityIcon: {
+    fontSize: "28px",
+  },
+  activePill: {
+    background: "#dcfce7",
+    color: "#166534",
+    padding: "5px 9px",
+    borderRadius: "999px",
+    fontSize: "12px",
+    fontWeight: "bold",
+    textTransform: "capitalize",
+  },
+  activityTitle: {
+    margin: "0 0 8px",
+  },
+  activityDescription: {
+    color: "#4b5563",
+    minHeight: "42px",
+  },
+  activityMeta: {
+    display: "flex",
+    justifyContent: "space-between",
+    gap: "10px",
+    padding: "9px 0",
+    borderTop: "1px solid #e5e7eb",
+    color: "#6b7280",
   },
 };

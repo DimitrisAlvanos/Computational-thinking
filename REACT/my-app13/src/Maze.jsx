@@ -2,7 +2,16 @@ import { useEffect, useState } from "react";
 import "./maze.css";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
-import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
+import {
+  DndContext,
+  DragOverlay,
+  useDraggable,
+  useDroppable,
+  pointerWithin,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 
 export default function Maze() {
   const [level, setLevel] = useState(1);
@@ -11,6 +20,10 @@ export default function Maze() {
   const [message, setMessage] = useState("");
   const [running, setRunning] = useState(false);
   const [activeDrag, setActiveDrag] = useState(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
+  );
 
   const [customMazeLevels, setCustomMazeLevels] = useState(null);
   const [customOptimalBlocks, setCustomOptimalBlocks] = useState(null);
@@ -230,28 +243,80 @@ export default function Maze() {
         : undefined,
   });
 
-  const addBlockToContainer = (blocks, containerId, newBlock) => {
+  const findBlockById = (blocks, blockId) => {
+    for (const block of blocks) {
+      if (block.id === blockId) return block;
+      if (isContainerBlock(block)) {
+        const found = findBlockById(block.body || [], blockId);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const findBlockLocation = (blocks, blockId, containerId = "program-root") => {
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index];
+      if (block.id === blockId) return { containerId, index };
+      if (isContainerBlock(block)) {
+        const found = findBlockLocation(block.body || [], blockId, block.id);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const removeBlockById = (blocks, blockId) =>
+    blocks
+      .filter((block) => block.id !== blockId)
+      .map((block) => {
+        if (isContainerBlock(block)) {
+          return { ...block, body: removeBlockById(block.body || [], blockId) };
+        }
+        return block;
+      });
+
+  const insertBlockInContainer = (blocks, containerId, newBlock, insertIndex = null) => {
     if (containerId === "program-root") {
-      return [...blocks, newBlock];
+      const copy = [...blocks];
+      const safeIndex = insertIndex === null ? copy.length : Math.max(0, Math.min(insertIndex, copy.length));
+      copy.splice(safeIndex, 0, newBlock);
+      return copy;
     }
 
     return blocks.map((block) => {
       if (block.id === containerId && isContainerBlock(block)) {
-        return {
-          ...block,
-          body: [...block.body, newBlock],
-        };
+        const body = [...(block.body || [])];
+        const safeIndex = insertIndex === null ? body.length : Math.max(0, Math.min(insertIndex, body.length));
+        body.splice(safeIndex, 0, newBlock);
+        return { ...block, body };
       }
 
       if (isContainerBlock(block)) {
-        return {
-          ...block,
-          body: addBlockToContainer(block.body, containerId, newBlock),
-        };
+        return { ...block, body: insertBlockInContainer(block.body || [], containerId, newBlock, insertIndex) };
       }
 
       return block;
     });
+  };
+
+  const addBlockToContainer = (blocks, containerId, newBlock) => insertBlockInContainer(blocks, containerId, newBlock);
+
+  const moveBlockBeforeTarget = (blocks, draggedBlockId, targetBlockId) => {
+    if (draggedBlockId === targetBlockId) return blocks;
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock) return blocks;
+    const withoutDragged = removeBlockById(blocks, draggedBlockId);
+    const targetLocation = findBlockLocation(withoutDragged, targetBlockId);
+    if (!targetLocation) return blocks;
+    return insertBlockInContainer(withoutDragged, targetLocation.containerId, draggedBlock, targetLocation.index);
+  };
+
+  const moveBlockToContainerEnd = (blocks, draggedBlockId, containerId) => {
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock || containerId === draggedBlockId) return blocks;
+    const withoutDragged = removeBlockById(blocks, draggedBlockId);
+    return insertBlockInContainer(withoutDragged, containerId, draggedBlock);
   };
 
   const updateRepeatTimes = (blocks, blockId, value) => {
@@ -304,19 +369,45 @@ export default function Maze() {
 
   const handleDragEnd = (event) => {
     const { active, over } = event;
-
     setActiveDrag(null);
 
-    if (!over) return;
-
     const draggedBlock = active.data.current;
-    const containerId = over.id;
-
     if (!draggedBlock) return;
 
-    const newBlock = makeBlock(draggedBlock);
+    if (draggedBlock.from === "program") {
+      if (!over || over.id === "trash-zone") {
+        setProgram((prev) => removeBlockById(prev, draggedBlock.blockId));
+        setMessage("🗑 Block removed.");
+        return;
+      }
 
-    setProgram((prev) => addBlockToContainer(prev, containerId, newBlock));
+      if (over.data.current?.type === "program-block") {
+        setProgram((prev) => moveBlockBeforeTarget(prev, draggedBlock.blockId, over.data.current.blockId));
+        setMessage("");
+        return;
+      }
+
+      if (over.data.current?.containerId) {
+        setProgram((prev) => moveBlockToContainerEnd(prev, draggedBlock.blockId, over.data.current.containerId));
+        setMessage("");
+      }
+
+      return;
+    }
+
+    if (!over || over.id === "trash-zone") return;
+
+    if (over.data.current?.type === "program-block") {
+      setProgram((prev) => {
+        const targetLocation = findBlockLocation(prev, over.data.current.blockId);
+        if (!targetLocation) return prev;
+        return insertBlockInContainer(prev, targetLocation.containerId, makeBlock(draggedBlock), targetLocation.index);
+      });
+      setMessage("");
+      return;
+    }
+
+    setProgram((prev) => addBlockToContainer(prev, over.id, makeBlock(draggedBlock)));
     setMessage("");
   };
 
@@ -506,7 +597,7 @@ export default function Maze() {
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   return (
-    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div className="maze-page">
         <div className="maze-header">
           <h1>{mazeTitle}</h1>
@@ -593,6 +684,8 @@ export default function Maze() {
               )}
             </DroppableProgramArea>
 
+            <TrashZone />
+
             <div className="actions">
               <button className="run-btn" onClick={runProgram}>
                 ▶ Run
@@ -610,27 +703,26 @@ export default function Maze() {
         </div>
       </div>
 
-      {activeDrag && (
-        <div className="drag-preview">
-          {activeDrag.symbol} {activeDrag.label}
-        </div>
-      )}
+      <DragOverlay>
+        {activeDrag ? (
+          <div className="drag-preview">
+            {activeDrag.symbol || "⬚"} {activeDrag.label || activeDrag.type}
+          </div>
+        ) : null}
+      </DragOverlay>
     </DndContext>
   );
 }
 
 function DraggablePaletteBlock({ id, block }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } =
+  const { attributes, listeners, setNodeRef, isDragging } =
     useDraggable({
       id,
-      data: block,
+      data: { ...block, from: "palette" },
     });
 
   const style = {
-    transform: transform
-      ? `translate3d(${transform.x}px, ${transform.y}px, 0)`
-      : undefined,
-    opacity: isDragging ? 0.4 : 1,
+    opacity: isDragging ? 0.35 : 1,
   };
 
   return (
@@ -653,7 +745,7 @@ function DraggablePaletteBlock({ id, block }) {
 }
 
 function DroppableProgramArea({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({ id, data: { containerId: id } });
 
   return (
     <div
@@ -665,11 +757,59 @@ function DroppableProgramArea({ id, children }) {
   );
 }
 
+function TrashZone() {
+  const { setNodeRef, isOver } = useDroppable({ id: "trash-zone" });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        marginTop: "-8px",
+        marginBottom: "18px",
+        padding: "13px",
+        borderRadius: "14px",
+        border: "2px dashed rgba(239,68,68,.55)",
+        background: isOver ? "#fecaca" : "#fee2e2",
+        color: "#991b1b",
+        textAlign: "center",
+        fontWeight: "bold",
+        fontSize: "14px",
+      }}
+    >
+      🗑 Drag a program block here, or drag it outside the program, to remove it.
+    </div>
+  );
+}
+
 function ProgramBlock({ block, updateRepeatTimes, updateWallDirection }) {
+  const { attributes, listeners, setNodeRef: setDraggableRef, isDragging } = useDraggable({
+    id: `program-${block.id}`,
+    data: { ...block, from: "program", blockId: block.id },
+  });
+
+  const { setNodeRef: setDroppableRef, isOver } = useDroppable({
+    id: `program-drop-${block.id}`,
+    data: { type: "program-block", blockId: block.id },
+  });
+
+  const setBlockRefs = (node) => {
+    setDraggableRef(node);
+    setDroppableRef(node);
+  };
+
+  const dragStyle = {
+    opacity: isDragging ? 0.35 : 1,
+    outline: isOver ? "2px solid #2563eb" : "none",
+    boxShadow: isOver ? "0 0 0 4px rgba(37,99,235,.15)" : undefined,
+  };
+
+  const dragHandle = (
+    <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "24px", height: "24px", marginRight: "8px", borderRadius: "7px", background: "rgba(255,255,255,.45)", cursor: "grab", userSelect: "none", touchAction: "none" }} {...listeners} {...attributes}>☰</span>
+  );
   if (block.type === "repeat") {
     return (
-      <div className="program-repeat-block">
+      <div ref={setBlockRefs} className="program-repeat-block" style={dragStyle}>
         <div className="program-repeat-header">
+          {dragHandle}
           🔁 Repeat{" "}
           <input
             type="number"
@@ -701,8 +841,9 @@ function ProgramBlock({ block, updateRepeatTimes, updateWallDirection }) {
 
   if (block.type === "ifWall") {
     return (
-      <div className="program-repeat-block if-program-block">
+      <div ref={setBlockRefs} className="program-repeat-block if-program-block" style={dragStyle}>
         <div className="program-repeat-header">
+          {dragHandle}
           ❓ IF wall{" "}
           <select
             value={block.direction}
@@ -737,8 +878,9 @@ function ProgramBlock({ block, updateRepeatTimes, updateWallDirection }) {
 
   if (block.type === "whileWall") {
     return (
-      <div className="program-repeat-block if-program-block">
+      <div ref={setBlockRefs} className="program-repeat-block if-program-block" style={dragStyle}>
         <div className="program-repeat-header">
+          {dragHandle}
           🔄 WHILE wall{" "}
           <select
             value={block.direction}
@@ -772,14 +914,15 @@ function ProgramBlock({ block, updateRepeatTimes, updateWallDirection }) {
   }
 
   return (
-    <div className="program-normal-block">
+    <div ref={setBlockRefs} className="program-normal-block" style={dragStyle}>
+      {dragHandle}
       {block.symbol} {block.label}
     </div>
   );
 }
 
 function BlockBodyDropZone({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({ id, data: { containerId: id } });
 
   return (
     <div

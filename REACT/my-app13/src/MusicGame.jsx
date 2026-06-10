@@ -1,7 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
-import { DndContext, useDraggable, useDroppable } from "@dnd-kit/core";
+import {
+  DndContext,
+  DragOverlay,
+  useDraggable,
+  useDroppable,
+  pointerWithin,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 
 const REST = "REST";
 
@@ -22,10 +31,19 @@ export default function MusicGame() {
   const [activeDrag, setActiveDrag] = useState(null);
   const [showUnlockAnimation, setShowUnlockAnimation] = useState(false);
 
-  const taskId = new URLSearchParams(window.location.search).get("taskId");
-  const violinUnlocked = level >= 6;
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
+  );
 
-  const targets = {
+  const searchParams = new URLSearchParams(window.location.search);
+  const taskId = searchParams.get("taskId");
+  const customGameIdFromUrl = searchParams.get("customGameId");
+  const [customTargets, setCustomTargets] = useState(null);
+  const [customOptimalBlocks, setCustomOptimalBlocks] = useState(null);
+  const [customGameTitle, setCustomGameTitle] = useState("");
+  const [loadingCustomGame, setLoadingCustomGame] = useState(true);
+
+  const defaultTargets = {
     1: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
     2: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
     3: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
@@ -85,7 +103,64 @@ export default function MusicGame() {
     },
   };
 
-  const target = targets[level];
+  const targets = customTargets || defaultTargets;
+  const target = targets[level] || { piano: [], violin: [] };
+  const violinUnlocked = customTargets ? Boolean(target.violin?.length) : level >= 6;
+
+  useEffect(() => {
+    const loadCustomGame = async () => {
+      setLoadingCustomGame(true);
+
+      try {
+        let customGameId = customGameIdFromUrl;
+
+        if (!customGameId && taskId) {
+          const taskSnap = await getDoc(doc(db, "tasks", taskId));
+          if (taskSnap.exists()) customGameId = taskSnap.data().customGameId;
+        }
+
+        if (!customGameId) {
+          setCustomTargets(null);
+          setCustomOptimalBlocks(null);
+          setCustomGameTitle("");
+          setLoadingCustomGame(false);
+          return;
+        }
+
+        const gameSnap = await getDoc(doc(db, "customGames", customGameId));
+        if (gameSnap.exists()) {
+          const game = gameSnap.data();
+
+          if (game.type === "music" && game.musicLevels) {
+            const loadedTargets = {};
+
+            for (let i = 1; i <= 10; i++) {
+              const raw = game.musicLevels[String(i)] || game.musicLevels[i] || {};
+              const notes = raw.notes || [];
+              const instrument = raw.instrument || "piano";
+
+              loadedTargets[i] = {
+                piano: instrument === "piano" ? notes : [],
+                violin: instrument === "violin" ? notes : [],
+              };
+            }
+
+            setCustomTargets(loadedTargets);
+            setCustomOptimalBlocks(game.optimalBlocks || null);
+            setCustomGameTitle(game.title || "Custom Music Game");
+            setLevel(1);
+            setUnlockedLevel(10);
+          }
+        }
+      } catch (error) {
+        console.error("Load custom music game error:", error);
+      }
+
+      setLoadingCustomGame(false);
+    };
+
+    loadCustomGame();
+  }, [taskId, customGameIdFromUrl]);
 
   const notesByLevel = {
     1: ["C", "G", "A"],
@@ -100,7 +175,7 @@ export default function MusicGame() {
     10: ["C", "D", "E", "F", "G", "A", "B"],
   };
 
-  const notes = notesByLevel[level];
+  const notes = customTargets ? ["C", "D", "E", "F", "G", "A", "B"] : notesByLevel[level];
 
   const paletteBlocks = [
     { type: "note", note: notes[0], label: "Play Note", symbol: "🎵" },
@@ -173,26 +248,80 @@ export default function MusicGame() {
     };
   };
 
-  const addBlockToContainer = (blocks, containerId, newBlock) => {
-    if (containerId === "program-root") return [...blocks, newBlock];
+  const findBlockById = (blocks, blockId) => {
+    for (const block of blocks) {
+      if (block.id === blockId) return block;
+      if (block.type === "repeat") {
+        const found = findBlockById(block.body || [], blockId);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const findBlockLocation = (blocks, blockId, containerId = "program-root") => {
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index];
+      if (block.id === blockId) return { containerId, index };
+      if (block.type === "repeat") {
+        const found = findBlockLocation(block.body || [], blockId, block.id);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  const removeBlockById = (blocks, blockId) =>
+    blocks
+      .filter((block) => block.id !== blockId)
+      .map((block) => {
+        if (block.type === "repeat") {
+          return { ...block, body: removeBlockById(block.body || [], blockId) };
+        }
+        return block;
+      });
+
+  const insertBlockInContainer = (blocks, containerId, newBlock, insertIndex = null) => {
+    if (containerId === "program-root") {
+      const copy = [...blocks];
+      const safeIndex = insertIndex === null ? copy.length : Math.max(0, Math.min(insertIndex, copy.length));
+      copy.splice(safeIndex, 0, newBlock);
+      return copy;
+    }
 
     return blocks.map((block) => {
       if (block.id === containerId && block.type === "repeat") {
-        return {
-          ...block,
-          body: [...block.body, newBlock],
-        };
+        const body = [...(block.body || [])];
+        const safeIndex = insertIndex === null ? body.length : Math.max(0, Math.min(insertIndex, body.length));
+        body.splice(safeIndex, 0, newBlock);
+        return { ...block, body };
       }
 
       if (block.type === "repeat") {
-        return {
-          ...block,
-          body: addBlockToContainer(block.body, containerId, newBlock),
-        };
+        return { ...block, body: insertBlockInContainer(block.body || [], containerId, newBlock, insertIndex) };
       }
 
       return block;
     });
+  };
+
+  const addBlockToContainer = (blocks, containerId, newBlock) => insertBlockInContainer(blocks, containerId, newBlock);
+
+  const moveBlockBeforeTarget = (blocks, draggedBlockId, targetBlockId) => {
+    if (draggedBlockId === targetBlockId) return blocks;
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock) return blocks;
+    const withoutDragged = removeBlockById(blocks, draggedBlockId);
+    const targetLocation = findBlockLocation(withoutDragged, targetBlockId);
+    if (!targetLocation) return blocks;
+    return insertBlockInContainer(withoutDragged, targetLocation.containerId, draggedBlock, targetLocation.index);
+  };
+
+  const moveBlockToContainerEnd = (blocks, draggedBlockId, containerId) => {
+    const draggedBlock = findBlockById(blocks, draggedBlockId);
+    if (!draggedBlock || containerId === draggedBlockId) return blocks;
+    const withoutDragged = removeBlockById(blocks, draggedBlockId);
+    return insertBlockInContainer(withoutDragged, containerId, draggedBlock);
   };
 
   const updateRepeatTimes = (blocks, blockId, value) => {
@@ -251,12 +380,39 @@ export default function MusicGame() {
     const { active, over } = event;
     setActiveDrag(null);
 
-    if (!over) return;
-
     const draggedBlock = active.data.current;
-    const dropData = over.data.current;
+    if (!draggedBlock) return;
 
-    if (!draggedBlock || !dropData) return;
+    if (draggedBlock.from === "program") {
+      const instrument = draggedBlock.instrument;
+
+      if (!over || over.id === "trash-zone" || over.id === `trash-zone-${instrument}`) {
+        updateInstrumentProgram(instrument, (prev) => removeBlockById(prev, draggedBlock.blockId));
+        setMessage("🗑 Block removed.");
+        return;
+      }
+
+      const dropData = over.data.current;
+      if (!dropData || dropData.instrument !== instrument) return;
+
+      if (dropData.type === "program-block") {
+        updateInstrumentProgram(instrument, (prev) => moveBlockBeforeTarget(prev, draggedBlock.blockId, dropData.blockId));
+        setMessage("");
+        return;
+      }
+
+      if (dropData.containerId) {
+        updateInstrumentProgram(instrument, (prev) => moveBlockToContainerEnd(prev, draggedBlock.blockId, dropData.containerId));
+        setMessage("");
+      }
+
+      return;
+    }
+
+    if (!over || over.id === "trash-zone") return;
+
+    const dropData = over.data.current;
+    if (!dropData) return;
 
     if (draggedBlock.type === "function" && functionBlocks.length === 0) {
       setMessage("⚠️ Create a function first.");
@@ -270,10 +426,18 @@ export default function MusicGame() {
       return;
     }
 
-    const newBlock = makeBlock(draggedBlock);
+    if (dropData.type === "program-block") {
+      updateInstrumentProgram(instrument, (prev) => {
+        const targetLocation = findBlockLocation(prev, dropData.blockId);
+        if (!targetLocation) return prev;
+        return insertBlockInContainer(prev, targetLocation.containerId, makeBlock(draggedBlock), targetLocation.index);
+      });
+      setMessage("");
+      return;
+    }
 
     updateInstrumentProgram(instrument, (prev) =>
-      addBlockToContainer(prev, containerId, newBlock)
+      addBlockToContainer(prev, containerId, makeBlock(draggedBlock))
     );
 
     setMessage("");
@@ -425,7 +589,7 @@ export default function MusicGame() {
   };
 
   const calculateScore = () => {
-    const optimalBlocks = {
+    const defaultOptimalBlocks = {
       1: 7,
       2: 4,
       3: 2,
@@ -438,10 +602,12 @@ export default function MusicGame() {
       10: 14,
     };
 
+    const optimalBlocks = customOptimalBlocks || defaultOptimalBlocks;
     const totalBlocks =
       programs.piano.length + (violinUnlocked ? programs.violin.length : 0);
 
-    const penalty = Math.max(totalBlocks - optimalBlocks[level], 0) * 10;
+    const expectedBlocks = Number(optimalBlocks[String(level)] || optimalBlocks[level] || defaultOptimalBlocks[level] || 8);
+    const penalty = Math.max(totalBlocks - expectedBlocks, 0) * 10;
     return Math.max(100 - penalty, 10);
   };
 
@@ -470,8 +636,12 @@ export default function MusicGame() {
     });
   };
 
+  if (loadingCustomGame) {
+    return <div style={styles.page}>Loading game...</div>;
+  }
+
   return (
-    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div style={styles.page}>
         <style>
           {`
@@ -695,11 +865,13 @@ export default function MusicGame() {
         </div>
       </div>
 
-      {activeDrag && (
-        <div style={styles.dragPreview}>
-          {activeDrag.symbol} {activeDrag.label}
-        </div>
-      )}
+      <DragOverlay>
+        {activeDrag ? (
+          <div style={styles.dragOverlayBlock}>
+            {activeDrag.symbol || "⬚"} {activeDrag.label || activeDrag.type}
+          </div>
+        ) : null}
+      </DragOverlay>
     </DndContext>
   );
 }
@@ -778,21 +950,18 @@ function ViolinStrings({ title, notes, activeNote }) {
 }
 
 function DraggablePaletteBlock({ id, block }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } =
-    useDraggable({
-      id,
-      data: block,
-    });
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id,
+    data: { ...block, from: "palette" },
+  });
 
   const style = {
     ...styles.dragBlock,
     ...(block.type === "rest" ? styles.restDragBlock : {}),
     ...(block.type === "repeat" ? styles.repeatDragBlock : {}),
     ...(block.type === "function" ? styles.functionDragBlock : {}),
-    transform: transform
-      ? `translate3d(${transform.x}px, ${transform.y}px, 0)`
-      : undefined,
-    opacity: isDragging ? 0.4 : 1,
+    ...(block.type === "note" ? styles.noteDragBlock : {}),
+    opacity: isDragging ? 0.35 : 1,
   };
 
   return (
@@ -864,6 +1033,17 @@ function ProgramColumn({
           ))
         )}
       </DroppableArea>
+
+      <TrashZone instrument={instrument} />
+    </div>
+  );
+}
+
+function TrashZone({ instrument }) {
+  const { setNodeRef, isOver } = useDroppable({ id: `trash-zone-${instrument}` });
+  return (
+    <div ref={setNodeRef} style={{ ...styles.trashZone, ...(isOver ? styles.trashZoneActive : {}) }}>
+      🗑 Drag a program block here, or drag it outside this program, to remove it.
     </div>
   );
 }
@@ -883,10 +1063,36 @@ function ProgramBlock({
     }));
   };
 
+  const { attributes, listeners, setNodeRef: setDraggableRef, isDragging } = useDraggable({
+    id: `program-${instrument}-${block.id}`,
+    data: { ...block, from: "program", blockId: block.id, instrument },
+  });
+
+  const { setNodeRef: setDroppableRef, isOver } = useDroppable({
+    id: `program-drop-${instrument}-${block.id}`,
+    data: { type: "program-block", blockId: block.id, instrument },
+  });
+
+  const setBlockRefs = (node) => {
+    setDraggableRef(node);
+    setDroppableRef(node);
+  };
+
+  const dragStyle = {
+    opacity: isDragging ? 0.35 : 1,
+    outline: isOver ? "2px solid #8b5cf6" : "none",
+    boxShadow: isOver ? "0 0 0 4px rgba(139,92,246,.16)" : undefined,
+  };
+
+  const dragHandle = (
+    <span style={styles.dragHandle} title="Drag block" {...listeners} {...attributes}>☰</span>
+  );
+
   if (block.type === "repeat") {
     return (
-      <div style={styles.programRepeatBlock}>
+      <div ref={setBlockRefs} style={{ ...styles.programRepeatBlock, ...dragStyle }}>
         <div style={styles.repeatHeader}>
+          {dragHandle}
           🔁 Repeat{" "}
           <input
             type="number"
@@ -925,18 +1131,19 @@ function ProgramBlock({
 
   if (block.type === "function") {
     return (
-      <div style={styles.functionProgramBlock}>
-        🧩 Call Function ({block.notes.join(" ")})
+      <div ref={setBlockRefs} style={{ ...styles.functionProgramBlock, ...dragStyle }}>
+        {dragHandle} 🧩 Call Function ({block.notes.join(" ")})
       </div>
     );
   }
 
   if (block.type === "rest") {
-    return <div style={styles.restProgramBlock}>⏸ Rest / Wait</div>;
+    return <div ref={setBlockRefs} style={{ ...styles.restProgramBlock, ...dragStyle }}>{dragHandle} ⏸ Rest / Wait</div>;
   }
 
   return (
-    <div style={styles.programBlock}>
+    <div ref={setBlockRefs} style={{ ...styles.programBlock, ...dragStyle }}>
+      {dragHandle}
       <span>{block.symbol} Play</span>
 
       <select
@@ -1471,4 +1678,8 @@ const styles = {
     fontSize: "32px",
     animation: "confettiFall 2.6s ease-in forwards",
   },
+  dragHandle: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: "24px", height: "24px", marginRight: "8px", borderRadius: "7px", background: "rgba(255,255,255,.45)", cursor: "grab", userSelect: "none", touchAction: "none", flexShrink: 0 },
+  trashZone: { marginTop: "12px", marginBottom: "18px", padding: "13px", borderRadius: "14px", border: "2px dashed rgba(239,68,68,.55)", background: "#fee2e2", color: "#991b1b", textAlign: "center", fontWeight: "bold", fontSize: "14px" },
+  trashZoneActive: { background: "#fecaca", borderColor: "#ef4444", color: "#7f1d1d" },
+  dragOverlayBlock: { background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", boxShadow: "0 12px 30px rgba(0,0,0,.35)", pointerEvents: "none", maxWidth: "260px", whiteSpace: "nowrap" },
 };
