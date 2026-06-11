@@ -73,7 +73,7 @@ const styles = {
     width: "100%",
     height: "100vh",
     overflow: "hidden",
-    backgroundImage: "url('/backround.jpg')",
+    backgroundImage: "url('/background.jpg')",
     backgroundSize: "cover",
     backgroundRepeat: "no-repeat",
     backgroundPosition: "center",

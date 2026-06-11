@@ -58,6 +58,9 @@ export default function ShooterGame() {
   const [unlockedLevel, setUnlockedLevel] = useState(1);
   const [program, setProgram] = useState([]);
   const [message, setMessage] = useState("");
+  const [aiHint, setAiHint] = useState("");
+  const [hintLoading, setHintLoading] = useState(false);
+  const [hintsUsed, setHintsUsed] = useState(0);
   const [running, setRunning] = useState(false);
   const stopRequestedRef = useRef(false);
   const [currentAngle, setCurrentAngle] = useState(45);
@@ -200,6 +203,8 @@ export default function ShooterGame() {
     setCurrentShotRange(next.range);
     setRenderBeam(null);
     setMessage("");
+    setAiHint("");
+    setHintsUsed(0);
   };
 
   const makeBlock = (block) => ({
@@ -877,6 +882,69 @@ export default function ShooterGame() {
     localStorage.setItem(progressKey, String(nextUnlockedLevel));
   };
 
+
+  const getAIHint = async () => {
+    if (running || hintLoading) return;
+
+    if (program.length === 0) {
+      setAiHint("Βάλε πρώτα μερικά blocks στο πρόγραμμα και μετά ζήτα hint.");
+      return;
+    }
+
+    if (hintsUsed >= 3) {
+      setAiHint("Έχεις χρησιμοποιήσει όλα τα διαθέσιμα AI hints για αυτό το level.");
+      return;
+    }
+
+    try {
+      setHintLoading(true);
+      setAiHint("");
+
+      const response = await fetch("http://localhost:5000/api/ai/hint", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          game: "target shooter",
+          level,
+          title: customGameTitle || "Target Shooter",
+          blocks: program,
+          blocksUsed: program.length,
+          optimalBlocks: currentLevel.optimalBlocks,
+          currentPosition: playerPos,
+          collected: Math.max(currentLevel.enemy.hp - enemyHp, 0),
+          target: { enemy: enemyPos, enemyHp, requiredHp: currentLevel.enemy.hp },
+          lastMessage: message,
+          mapInfo: {
+            currentAngle,
+            shotRange: currentShotRange,
+            enemy: currentLevel.enemy,
+            enemyPos,
+            playerPos,
+            movingEnemy: currentLevel.movingEnemy,
+            allowWhile: currentLevel.allowWhile,
+            renderAngle: currentLevel.renderAngle,
+            renderBeam,
+          },
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        setAiHint(data.error || "Δεν μπόρεσα να πάρω AI hint τώρα.");
+        return;
+      }
+
+      setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
+      setHintsUsed((prev) => prev + 1);
+    } catch (error) {
+      console.error("AI hint error:", error);
+      setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Τρέξε πρώτα npm run server.");
+    } finally {
+      setHintLoading(false);
+    }
+  };
+
   const saveProgress = async (status, score, expandedCommandsUsed) => {
     const user = auth.currentUser;
     if (!user || !taskId) return;
@@ -1146,7 +1214,17 @@ export default function ShooterGame() {
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
               <button style={styles.stopBtn} onClick={stopProgram} disabled={!running}>⛔ Stop</button>
               <button style={styles.clearBtn} onClick={clearProgram} disabled={running}>🗑 Clear</button>
+              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading}>
+                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              </button>
             </div>
+
+            {aiHint && (
+              <div style={styles.aiHintBox}>
+                <strong>🤖 AI Hint</strong>
+                <p style={styles.aiHintText}>{aiHint}</p>
+              </div>
+            )}
 
             <a style={styles.backLink} href="/student-tasks">Back to Activities</a>
           </div>
@@ -1513,6 +1591,9 @@ enemy: {
   runBtn: { flex: 1, background: "#16a34a", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "pointer", fontWeight: "bold" },
   stopBtn: { flex: 1, background: "#dc2626", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "pointer", fontWeight: "bold" },
   clearBtn: { flex: 1, background: "#6b7280", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "pointer", fontWeight: "bold" },
+  hintBtn: { flex: 1, background: "#7c3aed", color: "white", border: "none", padding: "13px", borderRadius: "14px", cursor: "pointer", fontWeight: "bold" },
+  aiHintBox: { marginTop: "-6px", marginBottom: "18px", padding: "13px", borderRadius: "14px", background: "rgba(124,58,237,.18)", border: "1px solid rgba(196,181,253,.45)", color: "#ede9fe" },
+  aiHintText: { margin: "6px 0 0", lineHeight: 1.45 },
   message: { textAlign: "center", fontSize: "19px", fontWeight: "bold", marginTop: "18px", color: "#e0f2fe", minHeight: "26px", textShadow: "0 0 12px rgba(14,165,233,.4)" },
   backLink: { color: "#67e8f9", fontWeight: "bold" },
   dragPreview: { position: "fixed", left: "20px", bottom: "20px", background: "#111827", color: "white", padding: "12px 16px", borderRadius: "12px", fontWeight: "bold", pointerEvents: "none", zIndex: 9999 },

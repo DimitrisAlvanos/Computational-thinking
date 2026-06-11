@@ -28,6 +28,9 @@ export default function MinerGame() {
   const [collected, setCollected] = useState(0);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
+  const [aiHint, setAiHint] = useState("");
+  const [hintLoading, setHintLoading] = useState(false);
+  const [hintsUsed, setHintsUsed] = useState(0);
   const [activeDrag, setActiveDrag] = useState(null);
 
   const sensors = useSensors(
@@ -309,6 +312,9 @@ export default function MinerGame() {
     setCollected(0);
     setProgram([]);
     setMessage("");
+    setAiHint("");
+    setHintLoading(false);
+    setHintsUsed(0);
   };
 
   const changeLevel = (newLevel) => {
@@ -650,6 +656,74 @@ export default function MinerGame() {
     return Math.max(100 - penalty, 10);
   };
 
+  const getAIHint = async () => {
+    if (running || hintLoading) return;
+
+    if (program.length === 0) {
+      setAiHint("Βάλε πρώτα μερικά blocks στο πρόγραμμά σου και μετά ζήτα hint.");
+      return;
+    }
+
+    if (hintsUsed >= 3) {
+      setAiHint("Έχεις χρησιμοποιήσει όλα τα διαθέσιμα AI hints για αυτό το level.");
+      return;
+    }
+
+    try {
+      setHintLoading(true);
+      setAiHint("");
+
+      const response = await fetch("http://localhost:5000/api/ai/hint", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          game: "miner",
+          level: customLevel ? "custom" : level,
+          title: currentLevel.title || "Miner Game",
+          blocks: program,
+          blocksUsed: program.length,
+          optimalBlocks: currentLevel.optimalBlocks,
+          currentPosition: miner,
+          collected,
+          target: currentLevel.target,
+          lastMessage: message,
+          mapInfo: {
+            width: currentLevel.map[0].length,
+            height: currentLevel.map.length,
+            start: currentLevel.start,
+            walls: currentLevel.map.flatMap((row, y) =>
+              row
+                .map((cell, x) => (cell === 1 ? `${x}-${y}` : null))
+                .filter(Boolean)
+            ),
+            diamonds: remainingDiamonds,
+            gravel: remainingGravel,
+            hiddenItems: currentLevel.hiddenItems || {},
+            revealedHiddenItems,
+            clearedHiddenItems,
+          },
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        setAiHint(data.error || "Δεν μπόρεσα να πάρω AI hint τώρα.");
+        return;
+      }
+
+      setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
+      setHintsUsed((prev) => prev + 1);
+    } catch (error) {
+      console.error("AI hint error:", error);
+      setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Έλεγξε ότι δουλεύει το /api/health.");
+    } finally {
+      setHintLoading(false);
+    }
+  };
+
   const runProgram = async () => {
     if (program.length === 0) {
       setMessage("⚠️ Drag some blocks first!");
@@ -956,7 +1030,18 @@ export default function MinerGame() {
             <div style={styles.actions}>
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
               <button style={styles.clearBtn} onClick={clearProgram} disabled={running}>🗑 Clear</button>
+              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading}>
+                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              </button>
             </div>
+
+            {aiHint && (
+              <div style={styles.aiHintBox}>
+                <strong>🤖 AI Hint</strong>
+                <p style={styles.aiHintText}>{aiHint}</p>
+              </div>
+            )}
+
             <a style={styles.backLink} href="/student-tasks">Back to Activities</a>
           </div>
         </div>
@@ -1477,9 +1562,12 @@ const styles = {
     borderColor: "#ef4444",
     color: "#fff",
   },
-  actions: { display: "flex", gap: "10px", marginBottom: "20px" },
+  actions: { display: "flex", gap: "10px", marginBottom: "20px", flexWrap: "wrap" },
   runBtn: { flex: 1, background: "linear-gradient(180deg, #22c55e, #15803d)", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
   clearBtn: { flex: 1, background: "linear-gradient(180deg, #ef4444, #991b1b)", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  hintBtn: { flex: "1 1 100%", background: "linear-gradient(180deg, #8b5cf6, #5b21b6)", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  aiHintBox: { marginBottom: "16px", padding: "14px", borderRadius: "14px", background: "rgba(139, 92, 246, 0.18)", border: "1px solid rgba(196, 181, 253, 0.55)", color: "#f5f3ff" },
+  aiHintText: { margin: "8px 0 0", lineHeight: 1.45 },
   message: { fontSize: "18px", fontWeight: "bold", marginTop: "20px", color: "#ffe0ad", minHeight: "26px" },
   backLink: { color: "#ffd08a", fontWeight: "bold" },
   dragOverlayBlock: {

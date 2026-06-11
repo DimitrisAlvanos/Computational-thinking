@@ -25,6 +25,9 @@ export default function MusicGame() {
   const [programs, setPrograms] = useState({ piano: [], violin: [] });
   const [functionBlocks, setFunctionBlocks] = useState([]);
   const [message, setMessage] = useState("");
+  const [aiHint, setAiHint] = useState("");
+  const [hintLoading, setHintLoading] = useState(false);
+  const [hintsUsed, setHintsUsed] = useState(0);
   const [running, setRunning] = useState(false);
   const [activeNotes, setActiveNotes] = useState({ piano: null, violin: null });
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -210,6 +213,8 @@ export default function MusicGame() {
     setPrograms({ piano: [], violin: [] });
     setFunctionBlocks([]);
     setMessage("");
+    setAiHint("");
+    setHintsUsed(0);
     setActiveNotes({ piano: null, violin: null });
     setActiveIndex(-1);
   };
@@ -465,6 +470,8 @@ export default function MusicGame() {
     if (running) return;
     setPrograms({ piano: [], violin: [] });
     setMessage("");
+    setAiHint("");
+    setHintsUsed(0);
     setActiveNotes({ piano: null, violin: null });
     setActiveIndex(-1);
   };
@@ -609,6 +616,71 @@ export default function MusicGame() {
     const expectedBlocks = Number(optimalBlocks[String(level)] || optimalBlocks[level] || defaultOptimalBlocks[level] || 8);
     const penalty = Math.max(totalBlocks - expectedBlocks, 0) * 10;
     return Math.max(100 - penalty, 10);
+  };
+
+
+  const getAIHint = async () => {
+    if (running || hintLoading) return;
+
+    const totalBlocks = programs.piano.length + (violinUnlocked ? programs.violin.length : 0);
+
+    if (totalBlocks === 0) {
+      setAiHint("Βάλε πρώτα μερικά blocks στο πρόγραμμα και μετά ζήτα hint.");
+      return;
+    }
+
+    if (hintsUsed >= 3) {
+      setAiHint("Έχεις χρησιμοποιήσει όλα τα διαθέσιμα AI hints για αυτό το level.");
+      return;
+    }
+
+    try {
+      setHintLoading(true);
+      setAiHint("");
+
+      const defaultOptimalBlocks = { 1: 7, 2: 4, 3: 2, 4: 8, 5: 5, 6: 8, 7: 8, 8: 9, 9: 10, 10: 14 };
+      const optimalBlocks = customOptimalBlocks || defaultOptimalBlocks;
+      const expectedBlocks = Number(optimalBlocks[String(level)] || optimalBlocks[level] || defaultOptimalBlocks[level] || 8);
+
+      const response = await fetch("http://localhost:5000/api/ai/hint", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          game: "music",
+          level,
+          title: customGameTitle || "Music Builder",
+          blocks: { programs, functionBlocks },
+          blocksUsed: totalBlocks,
+          optimalBlocks: expectedBlocks,
+          currentPosition: { activeIndex },
+          collected: 0,
+          target,
+          lastMessage: message,
+          mapInfo: {
+            violinUnlocked,
+            pianoProgramExpanded: expandProgram(programs.piano),
+            violinProgramExpanded: violinUnlocked ? expandProgram(programs.violin) : [],
+            targetMelody: target,
+            functionBlocks,
+          },
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        setAiHint(data.error || "Δεν μπόρεσα να πάρω AI hint τώρα.");
+        return;
+      }
+
+      setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
+      setHintsUsed((prev) => prev + 1);
+    } catch (error) {
+      console.error("AI hint error:", error);
+      setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Τρέξε πρώτα npm run server.");
+    } finally {
+      setHintLoading(false);
+    }
   };
 
   const saveProgress = async (status, score, expandedCommandsUsed) => {
@@ -856,7 +928,18 @@ export default function MusicGame() {
               <button style={styles.clearBtn} onClick={clearAllPrograms}>
                 🗑 Clear All
               </button>
+
+              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading}>
+                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              </button>
             </div>
+
+            {aiHint && (
+              <div style={styles.aiHintBox}>
+                <strong>🤖 AI Hint</strong>
+                <p style={styles.aiHintText}>{aiHint}</p>
+              </div>
+            )}
 
             <a style={styles.backLink} href="/student-tasks">
               Back to Activities
@@ -1600,6 +1683,29 @@ const styles = {
     borderRadius: "14px",
     cursor: "pointer",
     fontWeight: "bold",
+  },
+  hintBtn: {
+    flex: 1,
+    background: "#7c3aed",
+    color: "white",
+    border: "none",
+    padding: "13px",
+    borderRadius: "14px",
+    cursor: "pointer",
+    fontWeight: "bold",
+  },
+  aiHintBox: {
+    marginTop: "-6px",
+    marginBottom: "18px",
+    padding: "13px",
+    borderRadius: "14px",
+    background: "#f5f3ff",
+    border: "1px solid #c4b5fd",
+    color: "#4c1d95",
+  },
+  aiHintText: {
+    margin: "6px 0 0",
+    lineHeight: 1.45,
   },
   message: {
     fontSize: "20px",

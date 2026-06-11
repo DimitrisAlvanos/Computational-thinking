@@ -249,6 +249,9 @@ export default function ArtistGame() {
   const [program, setProgram] = useState([]);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
+  const [aiHint, setAiHint] = useState("");
+  const [hintLoading, setHintLoading] = useState(false);
+  const [hintsUsed, setHintsUsed] = useState(0);
   const [activeDrag, setActiveDrag] = useState(null);
   const [customLevels, setCustomLevels] = useState(null);
   const [customGameTitle, setCustomGameTitle] = useState("");
@@ -629,6 +632,64 @@ export default function ArtistGame() {
     return Math.max(100 - penalty, 50);
   };
 
+
+  const getAIHint = async () => {
+    if (running || hintLoading) return;
+
+    if (program.length === 0) {
+      setAiHint("Βάλε πρώτα μερικά blocks στο πρόγραμμα και μετά ζήτα hint.");
+      return;
+    }
+
+    if (hintsUsed >= 3) {
+      setAiHint("Έχεις χρησιμοποιήσει όλα τα διαθέσιμα AI hints για αυτό το level.");
+      return;
+    }
+
+    try {
+      setHintLoading(true);
+      setAiHint("");
+
+      const response = await fetch("http://localhost:5000/api/ai/hint", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          game: "artist",
+          level: currentLevel.id,
+          title: currentLevel.title || "Artist Game",
+          blocks: program,
+          blocksUsed: program.length,
+          optimalBlocks: currentLevel.maxExpanded,
+          currentPosition: currentLevel.start,
+          collected: 0,
+          target: currentLevel.target?.length || 0,
+          lastMessage: message,
+          mapInfo: {
+            goal: currentLevel.goal,
+            allowedBlocks: currentLevel.allowed,
+            maxExpanded: currentLevel.maxExpanded,
+            targetSegments: currentLevel.target,
+          },
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        setAiHint(data.error || "Δεν μπόρεσα να πάρω AI hint τώρα.");
+        return;
+      }
+
+      setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
+      setHintsUsed((prev) => prev + 1);
+    } catch (error) {
+      console.error("AI hint error:", error);
+      setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Τρέξε πρώτα npm run server.");
+    } finally {
+      setHintLoading(false);
+    }
+  };
+
   const saveProgress = async (status, score, expandedCommandsUsed) => {
     const user = auth.currentUser;
     if (!user || !taskId) return;
@@ -768,7 +829,17 @@ export default function ArtistGame() {
             <div style={styles.actions}>
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
               <button style={styles.clearBtn} onClick={clearCanvas} disabled={running}>🗑 Clear</button>
+              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading}>
+                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              </button>
             </div>
+
+            {aiHint && (
+              <div style={styles.aiHintBox}>
+                <strong>🤖 AI Hint</strong>
+                <p style={styles.aiHintText}>{aiHint}</p>
+              </div>
+            )}
 
             <a style={styles.backLink} href="/student-tasks">Back to Activities</a>
           </div>
@@ -989,6 +1060,9 @@ const styles = {
   actions: { display: "flex", gap: "10px", marginBottom: "20px" },
   runBtn: { flex: 1, background: "#16a34a", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
   clearBtn: { flex: 1, background: "#dc2626", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  hintBtn: { flex: 1, background: "#7c3aed", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
+  aiHintBox: { marginTop: "-6px", marginBottom: "18px", padding: "13px", borderRadius: "14px", background: "#f5f3ff", border: "1px solid #c4b5fd", color: "#4c1d95" },
+  aiHintText: { margin: "6px 0 0", lineHeight: 1.45 },
   nextBtn: { background: "#111827", color: "white", border: "none", padding: "11px 14px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
   message: { fontSize: "18px", fontWeight: "bold", marginTop: "18px", textAlign: "center" },
   backLink: { color: "#2563eb", fontWeight: "bold" },

@@ -18,6 +18,9 @@ export default function Maze() {
   const [player, setPlayer] = useState({ x: 0, y: 0 });
   const [program, setProgram] = useState([]);
   const [message, setMessage] = useState("");
+  const [aiHint, setAiHint] = useState("");
+  const [hintLoading, setHintLoading] = useState(false);
+  const [hintsUsed, setHintsUsed] = useState(0);
   const [running, setRunning] = useState(false);
   const [activeDrag, setActiveDrag] = useState(null);
 
@@ -418,6 +421,8 @@ export default function Maze() {
     setPlayer({ x: 0, y: 0 });
     setProgram([]);
     setMessage("");
+    setAiHint("");
+    setHintsUsed(0);
   };
 
   const clearProgram = () => {
@@ -571,6 +576,74 @@ export default function Maze() {
     return Math.max(100 - penalty, 10);
   };
 
+
+  const getAIHint = async () => {
+    if (running || hintLoading) return;
+
+    if (program.length === 0) {
+      setAiHint("Βάλε πρώτα μερικά blocks στο πρόγραμμα και μετά ζήτα hint.");
+      return;
+    }
+
+    if (hintsUsed >= 3) {
+      setAiHint("Έχεις χρησιμοποιήσει όλα τα διαθέσιμα AI hints για αυτό το level.");
+      return;
+    }
+
+    try {
+      setHintLoading(true);
+      setAiHint("");
+
+      const goalPosition = (() => {
+        for (let y = 0; y < mazeMap.length; y++) {
+          for (let x = 0; x < mazeMap[y].length; x++) {
+            if (mazeMap[y][x] === 2) return { x, y };
+          }
+        }
+        return null;
+      })();
+
+      const response = await fetch("http://localhost:5000/api/ai/hint", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          game: "maze",
+          level,
+          title: mazeTitle || "Maze Game",
+          blocks: program,
+          blocksUsed: program.length,
+          optimalBlocks: activeOptimalBlocks[level] || 10,
+          currentPosition: player,
+          collected: 0,
+          target: goalPosition,
+          lastMessage: message,
+          mapInfo: {
+            rows: mazeRows,
+            cols: mazeCols,
+            player,
+            goal: goalPosition,
+            map: mazeMap,
+          },
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        setAiHint(data.error || "Δεν μπόρεσα να πάρω AI hint τώρα.");
+        return;
+      }
+
+      setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
+      setHintsUsed((prev) => prev + 1);
+    } catch (error) {
+      console.error("AI hint error:", error);
+      setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Τρέξε πρώτα npm run server.");
+    } finally {
+      setHintLoading(false);
+    }
+  };
+
   const saveProgress = async (status, score, expandedCommandsUsed) => {
     const user = auth.currentUser;
     if (!user || !taskId) return;
@@ -694,7 +767,22 @@ export default function Maze() {
               <button className="clear-btn" onClick={clearProgram}>
                 🗑 Clear
               </button>
+
+              <button
+                onClick={getAIHint}
+                disabled={running || hintLoading}
+                style={{ flex: 1, background: "#7c3aed", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" }}
+              >
+                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              </button>
             </div>
+
+            {aiHint && (
+              <div style={{ marginTop: "-6px", marginBottom: "18px", padding: "13px", borderRadius: "14px", background: "#f5f3ff", border: "1px solid #c4b5fd", color: "#4c1d95" }}>
+                <strong>🤖 AI Hint</strong>
+                <p style={{ margin: "6px 0 0", lineHeight: 1.45 }}>{aiHint}</p>
+              </div>
+            )}
 
             <a className="back-link" href="/student-tasks">
               Back to Activities
