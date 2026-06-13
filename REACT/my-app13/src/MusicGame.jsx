@@ -16,15 +16,12 @@ const REST = "REST";
 
 export default function MusicGame() {
   const [level, setLevel] = useState(1);
-  //const [unlockedLevel, setUnlockedLevel] = useState(() => {
-    //return Number(localStorage.getItem("musicUnlockedLevel")) || 1;
-  //});
-
   const [unlockedLevel, setUnlockedLevel] = useState(10);
 
   const [programs, setPrograms] = useState({ piano: [], violin: [] });
   const [functionBlocks, setFunctionBlocks] = useState([]);
   const [message, setMessage] = useState("");
+  const [blockIntro, setBlockIntro] = useState([]);
   const [aiHint, setAiHint] = useState("");
   const [hintLoading, setHintLoading] = useState(false);
   const [hintsUsed, setHintsUsed] = useState(0);
@@ -109,6 +106,70 @@ export default function MusicGame() {
   const targets = customTargets || defaultTargets;
   const target = targets[level] || { piano: [], violin: [] };
   const violinUnlocked = customTargets ? Boolean(target.violin?.length) : level >= 6;
+
+
+  const blockExplanations = {
+    1: {
+      key: "music-note-rest",
+      icon: "🎵",
+      title: "Note and Rest Blocks",
+      text: "Note plays the selected note. Rest adds a silent pause, which helps you match melodies that include gaps."
+    },
+    2: {
+      key: "music-repeat",
+      icon: "🔁",
+      title: "Repeat",
+      text: "Repeat plays the blocks inside it many times. It is useful when a melody pattern repeats."
+    },
+    3: {
+      key: "music-function",
+      icon: "🧩",
+      title: "Function",
+      text: "A Function is a small melody you build once and then reuse with the Function block in your program."
+    },
+    6: {
+      key: "music-violin",
+      icon: "🎻",
+      title: "Violin Track",
+      text: "From this level you can also program the violin. The piano and violin play together, so both tracks must match the target."
+    }
+  };
+
+  useEffect(() => {
+    const currentLevelNumber = Number(level);
+    if (!currentLevelNumber) return;
+
+    const newlyAvailableExplanations = Object.entries(blockExplanations)
+      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+      .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }))
+      .filter((explanation) => localStorage.getItem(`music-block-explanation-${explanation.key}`) !== "yes");
+
+    if (newlyAvailableExplanations.length > 0) {
+      setBlockIntro(newlyAvailableExplanations);
+    }
+  }, [level]);
+
+  const closeBlockIntro = () => {
+    blockIntro.forEach((explanation) => {
+      localStorage.setItem(`music-block-explanation-${explanation.key}`, "yes");
+    });
+    setBlockIntro([]);
+  };
+
+  const showBlockExplanationsAgain = () => {
+    const currentLevelNumber = Number(level);
+    if (!currentLevelNumber) return;
+
+    Object.values(blockExplanations).forEach((item) => {
+      localStorage.removeItem(`music-block-explanation-${item.key}`);
+    });
+
+    const availableExplanations = Object.entries(blockExplanations)
+      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+      .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }));
+
+    setBlockIntro(availableExplanations);
+  };
 
   useEffect(() => {
     const loadCustomGame = async () => {
@@ -195,11 +256,6 @@ export default function MusicGame() {
 
   const changeLevel = (newLevel) => {
     if (running) return;
-
-    if (newLevel > unlockedLevel) {
-      setMessage("🔒 Complete the previous level first!");
-      return;
-    }
 
     if (newLevel >= 6 && level < 6) {
       setShowUnlockAnimation(true);
@@ -561,17 +617,8 @@ export default function MusicGame() {
 
     if (correct) {
       const score = calculateScore();
-      const nextUnlockedLevel = Math.min(level + 1, 10);
-
-      if (nextUnlockedLevel > unlockedLevel) {
-        setUnlockedLevel(nextUnlockedLevel);
-        localStorage.setItem("musicUnlockedLevel", String(nextUnlockedLevel));
-      }
-
       if (level < 10) {
-        setMessage(
-          `🎉 Correct! Level ${nextUnlockedLevel} unlocked! Score: ${score}`
-        );
+        setMessage(`🎉 Correct! Score: ${score}`);
       } else {
         setMessage(`🏆 Perfect! You completed all levels! Score: ${score}`);
       }
@@ -769,12 +816,15 @@ export default function MusicGame() {
         <div style={styles.header}>
           <h1 style={styles.title}>Music Builder 🎵</h1>
           <p style={styles.subtitle}>
-            Piano starts from Level 1. Violin unlocks from Level 6.
+            Piano starts from Level 1. Violin is introduced from Level 6.
           </p>
+          <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "#eef2ff", color: "#3730a3", fontWeight: "bold", cursor: "pointer" }}>
+            Show block explanations again
+          </button>
 
           <div style={styles.levelButtons}>
             {Array.from({ length: 10 }, (_, i) => i + 1).map((levelNumber) => {
-              const locked = levelNumber > unlockedLevel;
+              const locked = false;
 
               return (
                 <button
@@ -786,14 +836,32 @@ export default function MusicGame() {
                     ...(locked ? styles.lockedLevelBtn : {}),
                   }}
                   onClick={() => changeLevel(levelNumber)}
-                  disabled={locked}
+                  disabled={false}
                 >
-                  {locked ? "🔒" : "✅"} Level {levelNumber}
+                  ✅ Level {levelNumber}
                 </button>
               );
             })}
           </div>
         </div>
+
+
+        {blockIntro.length > 0 && (
+          <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}>
+            <div style={{ width: "min(540px, 100%)", maxHeight: "85vh", overflowY: "auto", background: "white", borderRadius: "24px", padding: "26px", boxShadow: "0 24px 70px rgba(0,0,0,.25)", color: "#111827", textAlign: "left", position: "relative" }}>
+              <button type="button" onClick={closeBlockIntro} style={{ position: "absolute", right: "16px", top: "12px", border: "none", background: "transparent", fontSize: "28px", cursor: "pointer", color: "#6b7280" }}>×</button>
+              <div style={{ color: "#2563eb", fontWeight: "900", fontSize: "13px", letterSpacing: "1px", marginBottom: "14px" }}>BLOCK EXPLANATIONS</div>
+              {blockIntro.map((explanation) => (
+                <div key={explanation.key} style={{ padding: "14px 0", borderTop: "1px solid #e5e7eb" }}>
+                  <div style={{ fontSize: "34px", marginBottom: "6px" }}>{explanation.icon}</div>
+                  <h2 style={{ margin: "0 0 8px", fontSize: "24px" }}>{explanation.title}</h2>
+                  <p style={{ margin: 0, color: "#374151", lineHeight: 1.55 }}>{explanation.text}</p>
+                </div>
+              ))}
+              <button type="button" onClick={closeBlockIntro} style={{ marginTop: "20px", width: "100%", border: "none", borderRadius: "14px", padding: "13px", background: "#2563eb", color: "white", fontWeight: "bold", cursor: "pointer" }}>Got it</button>
+            </div>
+          </div>
+        )}
 
         <div style={styles.layout}>
           <div style={styles.mainCard}>

@@ -5,6 +5,7 @@ import {
   collection,
   getDocs,
   addDoc,
+  deleteDoc,
   doc,
   getDoc,
   query,
@@ -269,6 +270,23 @@ export default function TeacherDashboard() {
     loadTasks(teacherId);
   };
 
+  const unassignTask = async (taskId, taskTitle) => {
+    const confirmUnassign = window.confirm(
+      `Unassign "${taskTitle}"? This activity will disappear from the students of this class.`
+    );
+
+    if (!confirmUnassign) return;
+
+    try {
+      await deleteDoc(doc(db, "tasks", taskId));
+      setTasks((prev) => prev.filter((task) => task.id !== taskId));
+      setStatus("✅ Activity unassigned and removed from students.");
+    } catch (error) {
+      console.error("Unassign activity error:", error);
+      setStatus("❌ Could not unassign this activity. Try again.");
+    }
+  };
+
   const handleLogout = async () => {
     await signOut(auth);
     window.location.href = "/login";
@@ -486,11 +504,18 @@ export default function TeacherDashboard() {
                 return (
                   <div key={task.id} style={styles.recentItem}>
                     <div style={styles.recentIcon}>{info.icon}</div>
-                    <div>
+                    <div style={styles.recentContent}>
                       <strong>{task.title}</strong>
                       <p style={styles.recentText}>{task.className || "No class"}</p>
                       <small style={styles.smallText}>{formatDate(task.createdAt)}</small>
                     </div>
+
+                    <button
+                      style={styles.smallDangerBtn}
+                      onClick={() => unassignTask(task.id, task.title)}
+                    >
+                      Unassign
+                    </button>
                   </div>
                 );
               })}
@@ -552,6 +577,13 @@ export default function TeacherDashboard() {
                     <span>Created</span>
                     <strong>{formatDate(task.createdAt)}</strong>
                   </div>
+
+                  <button
+                    style={styles.dangerBtn}
+                    onClick={() => unassignTask(task.id, task.title)}
+                  >
+                    Unassign Activity
+                  </button>
                 </div>
               );
             })}
@@ -749,6 +781,7 @@ const styles = {
     background: "#f9fafb",
     padding: "12px",
     borderRadius: "14px",
+    alignItems: "center",
   },
   recentIcon: {
     width: "42px",
@@ -760,6 +793,10 @@ const styles = {
     justifyContent: "center",
     fontSize: "22px",
     flexShrink: 0,
+  },
+  recentContent: {
+    flex: 1,
+    minWidth: 0,
   },
   recentText: {
     margin: "4px 0",
@@ -824,5 +861,26 @@ const styles = {
     padding: "9px 0",
     borderTop: "1px solid #e5e7eb",
     color: "#6b7280",
+  },
+  dangerBtn: {
+    width: "100%",
+    marginTop: "14px",
+    background: "#fee2e2",
+    color: "#991b1b",
+    border: "1px solid #fecaca",
+    padding: "11px 14px",
+    borderRadius: "10px",
+    cursor: "pointer",
+    fontWeight: "bold",
+  },
+  smallDangerBtn: {
+    background: "#fee2e2",
+    color: "#991b1b",
+    border: "1px solid #fecaca",
+    padding: "8px 10px",
+    borderRadius: "9px",
+    cursor: "pointer",
+    fontWeight: "bold",
+    flexShrink: 0,
   },
 };

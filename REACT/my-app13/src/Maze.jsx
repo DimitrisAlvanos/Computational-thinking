@@ -18,6 +18,7 @@ export default function Maze() {
   const [player, setPlayer] = useState({ x: 0, y: 0 });
   const [program, setProgram] = useState([]);
   const [message, setMessage] = useState("");
+  const [blockIntro, setBlockIntro] = useState([]);
   const [aiHint, setAiHint] = useState("");
   const [hintLoading, setHintLoading] = useState(false);
   const [hintsUsed, setHintsUsed] = useState(0);
@@ -169,6 +170,70 @@ export default function Maze() {
   const activeMazeLevels = customMazeLevels || defaultMazeLevels;
   const activeOptimalBlocks = customOptimalBlocks || defaultOptimalBlocks;
   const mazeMap = activeMazeLevels[level];
+
+
+  const blockExplanations = {
+    1: {
+      key: "maze-move",
+      icon: "➡️",
+      title: "Move Blocks",
+      text: "Move blocks move the player one cell up, down, left, or right. Use them to create the path to the goal."
+    },
+    3: {
+      key: "maze-repeat",
+      icon: "🔁",
+      title: "Repeat",
+      text: "Repeat runs the blocks inside it many times. It is useful when the same movement pattern happens again and again."
+    },
+    6: {
+      key: "maze-if-wall",
+      icon: "🧱",
+      title: "If Wall",
+      text: "If Wall checks whether there is a wall in the chosen direction. The blocks inside run only when that condition is true."
+    },
+    7: {
+      key: "maze-while-wall",
+      icon: "♾️",
+      title: "While Wall",
+      text: "While Wall keeps running the blocks inside as long as there is a wall in the selected direction. Be careful not to create an endless loop."
+    }
+  };
+
+  useEffect(() => {
+    const currentLevelNumber = Number(level);
+    if (!currentLevelNumber) return;
+
+    const newlyAvailableExplanations = Object.entries(blockExplanations)
+      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+      .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }))
+      .filter((explanation) => localStorage.getItem(`maze-block-explanation-${explanation.key}`) !== "yes");
+
+    if (newlyAvailableExplanations.length > 0) {
+      setBlockIntro(newlyAvailableExplanations);
+    }
+  }, [level]);
+
+  const closeBlockIntro = () => {
+    blockIntro.forEach((explanation) => {
+      localStorage.setItem(`maze-block-explanation-${explanation.key}`, "yes");
+    });
+    setBlockIntro([]);
+  };
+
+  const showBlockExplanationsAgain = () => {
+    const currentLevelNumber = Number(level);
+    if (!currentLevelNumber) return;
+
+    Object.values(blockExplanations).forEach((item) => {
+      localStorage.removeItem(`maze-block-explanation-${item.key}`);
+    });
+
+    const availableExplanations = Object.entries(blockExplanations)
+      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+      .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }));
+
+    setBlockIntro(availableExplanations);
+  };
 
   const getDirectionData = (direction) => {
     const directions = {
@@ -689,6 +754,9 @@ export default function Maze() {
               </button>
             ))}
           </div>
+          <button type="button" onClick={showBlockExplanationsAgain} style={{ marginTop: "12px", border: "none", borderRadius: "999px", padding: "9px 13px", background: "#eef2ff", color: "#3730a3", fontWeight: "bold", cursor: "pointer" }}>
+            Show block explanations again
+          </button>
         </div>
 
         <div className="maze-layout drag-layout">
@@ -790,6 +858,23 @@ export default function Maze() {
           </div>
         </div>
       </div>
+
+        {blockIntro.length > 0 && (
+          <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}>
+            <div style={{ width: "min(540px, 100%)", maxHeight: "85vh", overflowY: "auto", background: "white", borderRadius: "24px", padding: "26px", boxShadow: "0 24px 70px rgba(0,0,0,.25)", color: "#111827", textAlign: "left", position: "relative" }}>
+              <button type="button" onClick={closeBlockIntro} style={{ position: "absolute", right: "16px", top: "12px", border: "none", background: "transparent", fontSize: "28px", cursor: "pointer", color: "#6b7280" }}>×</button>
+              <div style={{ color: "#2563eb", fontWeight: "900", fontSize: "13px", letterSpacing: "1px", marginBottom: "14px" }}>BLOCK EXPLANATIONS</div>
+              {blockIntro.map((explanation) => (
+                <div key={explanation.key} style={{ padding: "14px 0", borderTop: "1px solid #e5e7eb" }}>
+                  <div style={{ fontSize: "34px", marginBottom: "6px" }}>{explanation.icon}</div>
+                  <h2 style={{ margin: "0 0 8px", fontSize: "24px" }}>{explanation.title}</h2>
+                  <p style={{ margin: 0, color: "#374151", lineHeight: 1.55 }}>{explanation.text}</p>
+                </div>
+              ))}
+              <button type="button" onClick={closeBlockIntro} style={{ marginTop: "20px", width: "100%", border: "none", borderRadius: "14px", padding: "13px", background: "#2563eb", color: "white", fontWeight: "bold", cursor: "pointer" }}>Got it</button>
+            </div>
+          </div>
+        )}
 
       <DragOverlay>
         {activeDrag ? (

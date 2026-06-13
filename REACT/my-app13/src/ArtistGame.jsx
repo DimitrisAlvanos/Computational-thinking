@@ -11,7 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-const DEV_UNLOCK_ALL = true;
+const ALWAYS_UNLOCK_LEVELS = true;
 const CANVAS_SIZE = 700;
 const STEP = 50;
 const STORAGE_KEY = "artistUnlockedLevel";
@@ -244,11 +244,12 @@ export default function ArtistGame() {
   const [currentLevelIndex, setCurrentLevelIndex] = useState(0);
   const [unlockedLevel, setUnlockedLevel] = useState(() => {
     const saved = Number(localStorage.getItem(STORAGE_KEY));
-    return saved >= 1 ? saved : 1;
+    return Math.max(saved || 1, 10);
   });
   const [program, setProgram] = useState([]);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
+  const [blockIntro, setBlockIntro] = useState([]);
   const [aiHint, setAiHint] = useState("");
   const [hintLoading, setHintLoading] = useState(false);
   const [hintsUsed, setHintsUsed] = useState(0);
@@ -265,6 +266,76 @@ export default function ArtistGame() {
 
   const activeLevels = customLevels || LEVELS;
   const currentLevel = activeLevels[currentLevelIndex] || activeLevels[0];
+
+
+  const blockExplanations = {
+    1: {
+      key: "artist-basic-blocks",
+      icon: "✏️",
+      title: "Drawing Blocks",
+      text: "Use Pen Down to start drawing, Move Forward to draw or move one step, and Pen Color to choose the color of the line."
+    },
+    2: {
+      key: "artist-turn-right",
+      icon: "↪️",
+      title: "Turn Right",
+      text: "This block turns the artist 90 degrees to the right, so the next Move Forward goes in a new direction."
+    },
+    3: {
+      key: "artist-repeat",
+      icon: "🔁",
+      title: "Repeat",
+      text: "Repeat runs the blocks inside it many times. It helps you avoid placing the same commands again and again."
+    },
+    5: {
+      key: "artist-turn-left",
+      icon: "↩️",
+      title: "Turn Left",
+      text: "This block turns the artist 90 degrees to the left. Combine left and right turns to draw more complex shapes."
+    },
+    6: {
+      key: "artist-pen-up",
+      icon: "✋",
+      title: "Pen Up",
+      text: "Pen Up lets the artist move without drawing. Use Pen Down again when you want to continue drawing lines."
+    }
+  };
+
+  useEffect(() => {
+    const currentLevelNumber = Number(currentLevel?.id);
+    if (!currentLevelNumber) return;
+
+    const newlyAvailableExplanations = Object.entries(blockExplanations)
+      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+      .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }))
+      .filter((explanation) => localStorage.getItem(`artist-block-explanation-${explanation.key}`) !== "yes");
+
+    if (newlyAvailableExplanations.length > 0) {
+      setBlockIntro(newlyAvailableExplanations);
+    }
+  }, [currentLevel?.id]);
+
+  const closeBlockIntro = () => {
+    blockIntro.forEach((explanation) => {
+      localStorage.setItem(`artist-block-explanation-${explanation.key}`, "yes");
+    });
+    setBlockIntro([]);
+  };
+
+  const showBlockExplanationsAgain = () => {
+    const currentLevelNumber = Number(currentLevel?.id);
+    if (!currentLevelNumber) return;
+
+    Object.values(blockExplanations).forEach((item) => {
+      localStorage.removeItem(`artist-block-explanation-${item.key}`);
+    });
+
+    const availableExplanations = Object.entries(blockExplanations)
+      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+      .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }));
+
+    setBlockIntro(availableExplanations);
+  };
 
   useEffect(() => {
     const loadCustomGame = async () => {
@@ -716,15 +787,11 @@ export default function ArtistGame() {
 
   const goToLevel = (index) => {
     if (running) return;
-    if (!DEV_UNLOCK_ALL && activeLevels[index].id > unlockedLevel) {
-  setMessage("🔒 Complete the previous levels first.");
-  return;
-}
     setCurrentLevelIndex(index);
   };
 
   const nextLevel = () => {
-    if (currentLevel.id < activeLevels.length && currentLevel.id < unlockedLevel) {
+    if (currentLevel.id < activeLevels.length) {
       setCurrentLevelIndex((prev) => prev + 1);
     }
   };
@@ -739,11 +806,14 @@ export default function ArtistGame() {
         <div style={styles.header}>
           <h1>{customGameTitle || "Artist Game"} 🎨</h1>
           <p>Drag blocks into the program. Use Pen Color as one block and choose any color.</p>
+          <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "#eef2ff", color: "#3730a3", fontWeight: "bold", cursor: "pointer" }}>
+            Show block explanations again
+          </button>
         </div>
 
         <div style={styles.levelBar}>
           {activeLevels.map((level, index) => {
-            const locked = level.id > unlockedLevel;
+            const locked = false;
             const active = index === currentLevelIndex;
             return (
               <button
@@ -755,11 +825,29 @@ export default function ArtistGame() {
                   ...(locked ? styles.levelBtnLocked : {}),
                 }}
               >
-                {locked ? "🔒" : "⭐"} {level.id}
+                ⭐ {level.id}
               </button>
             );
           })}
         </div>
+
+
+        {blockIntro.length > 0 && (
+          <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}>
+            <div style={{ width: "min(540px, 100%)", maxHeight: "85vh", overflowY: "auto", background: "white", borderRadius: "24px", padding: "26px", boxShadow: "0 24px 70px rgba(0,0,0,.25)", color: "#111827", textAlign: "left", position: "relative" }}>
+              <button type="button" onClick={closeBlockIntro} style={{ position: "absolute", right: "16px", top: "12px", border: "none", background: "transparent", fontSize: "28px", cursor: "pointer", color: "#6b7280" }}>×</button>
+              <div style={{ color: "#2563eb", fontWeight: "900", fontSize: "13px", letterSpacing: "1px", marginBottom: "14px" }}>BLOCK EXPLANATIONS</div>
+              {blockIntro.map((explanation) => (
+                <div key={explanation.key} style={{ padding: "14px 0", borderTop: "1px solid #e5e7eb" }}>
+                  <div style={{ fontSize: "34px", marginBottom: "6px" }}>{explanation.icon}</div>
+                  <h2 style={{ margin: "0 0 8px", fontSize: "24px" }}>{explanation.title}</h2>
+                  <p style={{ margin: 0, color: "#374151", lineHeight: 1.55 }}>{explanation.text}</p>
+                </div>
+              ))}
+              <button type="button" onClick={closeBlockIntro} style={{ marginTop: "20px", width: "100%", border: "none", borderRadius: "14px", padding: "13px", background: "#2563eb", color: "white", fontWeight: "bold", cursor: "pointer" }}>Got it</button>
+            </div>
+          </div>
+        )}
 
         <div style={styles.layout}>
           <div style={styles.canvasCard}>
@@ -771,10 +859,10 @@ export default function ArtistGame() {
               <button
                 style={{
                   ...styles.nextBtn,
-                  opacity: currentLevel.id < unlockedLevel && currentLevel.id < activeLevels.length ? 1 : 0.45,
+                  opacity: currentLevel.id < activeLevels.length ? 1 : 0.45,
                 }}
                 onClick={nextLevel}
-                disabled={!(currentLevel.id < unlockedLevel && currentLevel.id < activeLevels.length)}
+                disabled={!(currentLevel.id < activeLevels.length)}
               >
                 Next ▶
               </button>

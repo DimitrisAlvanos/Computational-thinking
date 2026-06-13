@@ -12,7 +12,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 
-const DEV_MODE = true; // true = όλα τα levels ξεκλείδωτα για testing
+const ALWAYS_UNLOCK_LEVELS = true;
 const MAX_WHILE_LOOPS = 50;
 
 const gridToShooterPoint = (point) => ({
@@ -55,7 +55,6 @@ const buildCustomShooterLevels = (game) => {
 
 export default function ShooterGame() {
   const [level, setLevel] = useState(1);
-  const [unlockedLevel, setUnlockedLevel] = useState(1);
   const [program, setProgram] = useState([]);
   const [message, setMessage] = useState("");
   const [aiHint, setAiHint] = useState("");
@@ -72,7 +71,7 @@ export default function ShooterGame() {
   const [enemyPos, setEnemyPos] = useState({ x: 520, y: 220 });
   const [currentShotRange, setCurrentShotRange] = useState(650);
   const [renderBeam, setRenderBeam] = useState(null);
-  const [showRenderUnlockPopup, setShowRenderUnlockPopup] = useState(false);
+  const [blockIntro, setBlockIntro] = useState([]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -84,8 +83,7 @@ export default function ShooterGame() {
   const [customLevels, setCustomLevels] = useState(null);
   const [customGameTitle, setCustomGameTitle] = useState("");
   const [loadingCustomGame, setLoadingCustomGame] = useState(true);
-  const progressKey = `target-shooter-unlocked-${taskId || customGameIdFromUrl || "default"}`;
-  const renderUnlockPopupKey = `target-shooter-render-unlock-popup-${taskId || "default"}`;
+
 
   const defaultLevels = {
     1: { player: { x: 80, y: 320 }, enemy: { x: 520, y: 220, hp: 2 }, range: 650, optimalBlocks: 3 },
@@ -102,7 +100,7 @@ export default function ShooterGame() {
 
   const activeLevels = customLevels || defaultLevels;
   const currentLevel = activeLevels[level] || activeLevels[1];
-  const isLevelUnlocked = (levelNumber) => DEV_MODE || levelNumber <= unlockedLevel;
+  const isLevelUnlocked = () => ALWAYS_UNLOCK_LEVELS;
 
   useEffect(() => {
     const loadCustomGame = async () => {
@@ -143,32 +141,66 @@ export default function ShooterGame() {
   }, [taskId, customGameIdFromUrl]);
 
   useEffect(() => {
-    const savedUnlockedLevel = Number(localStorage.getItem(progressKey));
-    if (savedUnlockedLevel >= 1) {
-      setUnlockedLevel(Math.min(savedUnlockedLevel, 10));
-    }
-  }, [progressKey]);
-
-  useEffect(() => {
     resetLevelState(level);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [level]);
 
+  const blockExplanations = {
+    1: {
+      key: "shooter-basic-blocks",
+      icon: "🎯",
+      title: "Angle and Shoot",
+      text: "Set Angle chooses where the shooter aims. Shoot fires one bullet toward that angle."
+    },
+    4: {
+      key: "shooter-while-true",
+      icon: "♾️",
+      title: "While True",
+      text: "While True keeps running the blocks inside it until the program stops or the goal is completed. Use it carefully with the Stop button."
+    },
+    5: {
+      key: "shooter-render-move",
+      icon: "📡",
+      title: "Render Ray and Move",
+      text: "Render Ray scans a chosen angle and locks the enemy distance for better shots. Move changes your position so you can dodge and get closer."
+    }
+  };
+
   useEffect(() => {
-    if (level < 5) return;
+    const currentLevelNumber = Number(level);
+    if (!currentLevelNumber) return;
 
-    const alreadySeen = localStorage.getItem(renderUnlockPopupKey);
-    if (alreadySeen === "yes") return;
+    const newlyAvailableExplanations = Object.entries(blockExplanations)
+      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+      .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }))
+      .filter((explanation) => localStorage.getItem(`shooter-block-explanation-${explanation.key}`) !== "yes");
 
-    setShowRenderUnlockPopup(true);
-    localStorage.setItem(renderUnlockPopupKey, "yes");
+    if (newlyAvailableExplanations.length > 0) {
+      setBlockIntro(newlyAvailableExplanations);
+    }
+  }, [level]);
 
-    const timer = setTimeout(() => {
-      setShowRenderUnlockPopup(false);
-    }, 4200);
+  const closeBlockIntro = () => {
+    blockIntro.forEach((explanation) => {
+      localStorage.setItem(`shooter-block-explanation-${explanation.key}`, "yes");
+    });
+    setBlockIntro([]);
+  };
 
-    return () => clearTimeout(timer);
-  }, [level, renderUnlockPopupKey]);
+  const showBlockExplanationsAgain = () => {
+    const currentLevelNumber = Number(level);
+    if (!currentLevelNumber) return;
+
+    Object.values(blockExplanations).forEach((item) => {
+      localStorage.removeItem(`shooter-block-explanation-${item.key}`);
+    });
+
+    const availableExplanations = Object.entries(blockExplanations)
+      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+      .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }));
+
+    setBlockIntro(availableExplanations);
+  };
 
   const defaultAimAngle = currentLevel.renderAngle ?? currentAngle ?? 45;
 
@@ -875,11 +907,7 @@ export default function ShooterGame() {
   };
 
   const unlockNextLevel = () => {
-    if (DEV_MODE) return;
-
-    const nextUnlockedLevel = Math.min(Math.max(unlockedLevel, level + 1), 10);
-    setUnlockedLevel(nextUnlockedLevel);
-    localStorage.setItem(progressKey, String(nextUnlockedLevel));
+    // All levels are always available.
   };
 
 
@@ -991,6 +1019,9 @@ export default function ShooterGame() {
         <div style={styles.header}>
           <h1>{customGameTitle || "Target Shooter"} 🎯</h1>
           <p>Program your shooter, scan with Render Ray, dodge enemy fire, and destroy the moving robot.</p>
+          <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "rgba(219,234,254,.16)", color: "#bfdbfe", fontWeight: "bold", cursor: "pointer" }}>
+            Show block explanations again
+          </button>
 
           <div style={styles.levelButtons}>
             {Object.keys(activeLevels).map((l) => {
@@ -1004,31 +1035,27 @@ export default function ShooterGame() {
                   disabled={locked || running}
                   onClick={() => changeLevel(levelNumber)}
                 >
-                  {locked ? "🔒 " : DEV_MODE && levelNumber > unlockedLevel ? "🛠 " : ""}Level {levelNumber}
+                  Level {levelNumber}
                 </button>
               );
             })}
           </div>
         </div>
 
-        {showRenderUnlockPopup && (
-          <div style={styles.unlockOverlay}>
-            <div style={styles.unlockPopup}>
-              <button
-                type="button"
-                style={styles.unlockCloseBtn}
-                onClick={() => setShowRenderUnlockPopup(false)}
-              >
-                ×
-              </button>
 
-              <div style={styles.unlockIcon}>📡</div>
-              <div style={styles.unlockKicker}>NEW WEAPON UNLOCKED</div>
-              <h2 style={styles.unlockTitle}>Render Ray</h2>
-              <p style={styles.unlockText}>
-                Scan a chosen angle, lock the enemy distance, and use that range for your next shots.
-              </p>
-              <div style={styles.unlockHint}>Type the angle inside the Render Ray block.</div>
+        {blockIntro.length > 0 && (
+          <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}>
+            <div style={{ width: "min(540px, 100%)", maxHeight: "85vh", overflowY: "auto", background: "white", borderRadius: "24px", padding: "26px", boxShadow: "0 24px 70px rgba(0,0,0,.25)", color: "#111827", textAlign: "left", position: "relative" }}>
+              <button type="button" onClick={closeBlockIntro} style={{ position: "absolute", right: "16px", top: "12px", border: "none", background: "transparent", fontSize: "28px", cursor: "pointer", color: "#6b7280" }}>×</button>
+              <div style={{ color: "#0891b2", fontWeight: "900", fontSize: "13px", letterSpacing: "1px", marginBottom: "14px" }}>BLOCK EXPLANATIONS</div>
+              {blockIntro.map((explanation) => (
+                <div key={explanation.key} style={{ padding: "14px 0", borderTop: "1px solid #e5e7eb" }}>
+                  <div style={{ fontSize: "34px", marginBottom: "6px" }}>{explanation.icon}</div>
+                  <h2 style={{ margin: "0 0 8px", fontSize: "24px" }}>{explanation.title}</h2>
+                  <p style={{ margin: 0, color: "#374151", lineHeight: 1.55 }}>{explanation.text}</p>
+                </div>
+              ))}
+              <button type="button" onClick={closeBlockIntro} style={{ marginTop: "20px", width: "100%", border: "none", borderRadius: "14px", padding: "13px", background: "#0891b2", color: "white", fontWeight: "bold", cursor: "pointer" }}>Got it</button>
             </div>
           </div>
         )}
@@ -1163,7 +1190,6 @@ export default function ShooterGame() {
                 {currentLevel.enemyShooter && (
                   <div style={styles.dangerTip}>⚠ Enemy fires on the red lane. Move first!</div>
                 )}
-                {DEV_MODE && <div style={styles.devPill}>DEV MODE</div>}
               </div>
 
 

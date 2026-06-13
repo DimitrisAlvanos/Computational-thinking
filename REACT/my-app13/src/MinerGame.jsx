@@ -14,6 +14,30 @@ import {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const MINER_BLOCK_TUTORIALS = {
+  repeat: {
+    firstLevel: 3,
+    symbol: "🔁",
+    title: "New block: Repeat",
+    text: "Το Repeat τρέχει όσες φορές του πεις όλα τα blocks που βάζεις μέσα του. Είναι χρήσιμο όταν θες να κάνεις την ίδια κίνηση ή ενέργεια πολλές φορές χωρίς να γεμίζεις το πρόγραμμα με ίδια blocks.",
+    example: "Παράδειγμα: Repeat 3 times → Move Right σημαίνει ότι ο miner θα πάει δεξιά 3 φορές.",
+  },
+  ifelse: {
+    firstLevel: 5,
+    symbol: "🔀",
+    title: "New block: If / Else",
+    text: "Το If / Else ελέγχει τι υπάρχει στο τωρινό τετράγωνο. Αν η συνθήκη είναι σωστή, τρέχει τα blocks στο IF. Αν δεν είναι σωστή, τρέχει τα blocks στο ELSE.",
+    example: "Παράδειγμα: If current block is diamond → Pick Up, Else → Shovel.",
+  },
+  for: {
+    firstLevel: 8,
+    symbol: "🔂",
+    title: "New block: Count With",
+    text: "Το Count With είναι ένας μετρητής. Ξεκινά από έναν αριθμό, τελειώνει σε έναν άλλο και κάθε φορά αλλάζει με το βήμα που του δίνεις. Τα blocks μέσα του εκτελούνται για κάθε τιμή του μετρητή.",
+    example: "Παράδειγμα: count with counter from 1 to 4 by 1 κάνει 4 επαναλήψεις και ο counter παίρνει τις τιμές 1, 2, 3, 4.",
+  },
+};
+
 export default function MinerGame() {
   const [level, setLevel] = useState(1);
   const [customLevel, setCustomLevel] = useState(null);
@@ -32,6 +56,7 @@ export default function MinerGame() {
   const [hintLoading, setHintLoading] = useState(false);
   const [hintsUsed, setHintsUsed] = useState(0);
   const [activeDrag, setActiveDrag] = useState(null);
+  const [blockIntro, setBlockIntro] = useState([]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -231,7 +256,10 @@ export default function MinerGame() {
     { type: "move", label: "Move", direction: "right", symbol: "➡️" },
     { type: "pickup", label: "Pick Up", symbol: "⛏️" },
     { type: "shovel", label: "Shovel", symbol: "🪏" },
-    ...(level >= 5 || customLevel
+    ...(level >= MINER_BLOCK_TUTORIALS.repeat.firstLevel || customLevel
+      ? [{ type: "repeat", label: "Repeat", symbol: "🔁", times: 2, timesMode: "number", timesVar: "counter", body: [] }]
+      : []),
+    ...(level >= MINER_BLOCK_TUTORIALS.ifelse.firstLevel || customLevel
       ? [
           {
             type: "ifelse",
@@ -243,8 +271,9 @@ export default function MinerGame() {
           },
         ]
       : []),
-    { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, timesMode: "number", timesVar: "counter", body: [] },
-    { type: "for", label: "Count With", symbol: "🔂", varName: "counter", start: 1, end: 4, step: 1, body: [] },
+    ...(level >= MINER_BLOCK_TUTORIALS.for.firstLevel || customLevel
+      ? [{ type: "for", label: "Count With", symbol: "🔂", varName: "counter", start: 1, end: 4, step: 1, body: [] }]
+      : []),
   ];
 
   useEffect(() => {
@@ -300,6 +329,36 @@ export default function MinerGame() {
 
     loadCustomGame();
   }, [taskId]);
+
+  useEffect(() => {
+    if (customLevel) return;
+
+    const newlyAvailableTutorials = Object.entries(MINER_BLOCK_TUTORIALS)
+      .filter(([, tutorial]) => level >= tutorial.firstLevel)
+      .filter(([type]) => localStorage.getItem(`miner-block-tutorial-${type}`) !== "seen")
+      .map(([type, tutorial]) => ({ type, ...tutorial }));
+
+    if (newlyAvailableTutorials.length > 0) {
+      setBlockIntro(newlyAvailableTutorials);
+    }
+  }, [level, customLevel]);
+
+  const closeBlockIntro = () => {
+    blockIntro.forEach((intro) => {
+      localStorage.setItem(`miner-block-tutorial-${intro.type}`, "seen");
+    });
+    setBlockIntro([]);
+  };
+
+  const resetBlockTutorials = () => {
+    Object.keys(MINER_BLOCK_TUTORIALS).forEach((type) => {
+      localStorage.removeItem(`miner-block-tutorial-${type}`);
+    });
+    const availableTutorials = Object.entries(MINER_BLOCK_TUTORIALS)
+      .filter(([, tutorial]) => level >= tutorial.firstLevel)
+      .map(([type, tutorial]) => ({ type, ...tutorial }));
+    setBlockIntro(availableTutorials);
+  };
 
   const resetLevel = (levelData) => {
     setMiner(levelData.start);
@@ -911,18 +970,23 @@ export default function MinerGame() {
           </p>
 
           {!customLevel && (
-            <div style={styles.levelButtons}>
-              {Object.keys(levels).map((l) => (
-                <button
-                  key={l}
-                  style={Number(l) === level ? styles.activeLevelBtn : styles.levelBtn}
-                  onClick={() => changeLevel(Number(l))}
-                  disabled={running}
-                >
-                  {l}
-                </button>
-              ))}
-            </div>
+            <>
+              <div style={styles.levelButtons}>
+                {Object.keys(levels).map((l) => (
+                  <button
+                    key={l}
+                    style={Number(l) === level ? styles.activeLevelBtn : styles.levelBtn}
+                    onClick={() => changeLevel(Number(l))}
+                    disabled={running}
+                  >
+                    {l}
+                  </button>
+                ))}
+              </div>
+              <button style={styles.tutorialResetBtn} onClick={resetBlockTutorials} disabled={running}>
+                🔁 Show block explanations again
+              </button>
+            </>
           )}
         </div>
 
@@ -1046,6 +1110,22 @@ export default function MinerGame() {
           </div>
         </div>
       </div>
+
+      {blockIntro.length > 0 && (
+        <div style={styles.modalBackdrop}>
+          <div style={styles.blockIntroModal}>
+            <div style={styles.blockIntroBadge}>✨ New block unlocked</div>
+            {blockIntro.map((intro) => (
+              <div key={intro.type} style={styles.blockIntroItem}>
+                <h2 style={styles.blockIntroTitle}>{intro.symbol} {intro.title}</h2>
+                <p style={styles.blockIntroText}>{intro.text}</p>
+                <p style={styles.blockIntroExample}>{intro.example}</p>
+              </div>
+            ))}
+            <button style={styles.blockIntroBtn} onClick={closeBlockIntro}>Got it</button>
+          </div>
+        </div>
+      )}
 
       <DragOverlay>
         {activeDrag ? (
@@ -1417,6 +1497,7 @@ const styles = {
   },
   h1: { margin: "6px 0", color: "#ffe8bf", textShadow: "0 0 18px rgba(255, 180, 89, .35)" },
   subtitle: { color: "#cbb69d", margin: "0 auto", maxWidth: "760px" },
+  tutorialResetBtn: { marginTop: "12px", background: "rgba(255, 220, 160, .12)", color: "#ffdca4", border: "1px solid rgba(255, 213, 146, .35)", padding: "9px 13px", borderRadius: "10px", cursor: "pointer", fontWeight: "bold" },
   levelButtons: { display: "flex", justifyContent: "center", flexWrap: "wrap", gap: "8px", marginTop: "18px" },
   levelBtn: {
     background: "#2b211a",
@@ -1570,6 +1651,56 @@ const styles = {
   aiHintText: { margin: "8px 0 0", lineHeight: 1.45 },
   message: { fontSize: "18px", fontWeight: "bold", marginTop: "20px", color: "#ffe0ad", minHeight: "26px" },
   backLink: { color: "#ffd08a", fontWeight: "bold" },
+  modalBackdrop: {
+    position: "fixed",
+    inset: 0,
+    background: "rgba(0, 0, 0, .72)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 1000,
+    padding: "22px",
+  },
+  blockIntroModal: {
+    width: "min(620px, 94vw)",
+    maxHeight: "86vh",
+    overflowY: "auto",
+    background: "linear-gradient(180deg, #33251c, #17110d)",
+    color: "#f8ead2",
+    border: "1px solid rgba(255, 213, 146, .35)",
+    borderRadius: "22px",
+    padding: "24px",
+    boxShadow: "0 25px 70px rgba(0,0,0,.65), 0 0 35px rgba(245, 168, 78, .2)",
+  },
+  blockIntroBadge: {
+    display: "inline-block",
+    padding: "7px 12px",
+    borderRadius: "999px",
+    background: "rgba(34, 197, 94, .16)",
+    color: "#bbf7d0",
+    border: "1px solid rgba(134, 239, 172, .35)",
+    fontWeight: "bold",
+    marginBottom: "10px",
+  },
+  blockIntroItem: {
+    padding: "12px 0",
+    borderBottom: "1px solid rgba(255, 220, 160, .12)",
+  },
+  blockIntroTitle: { margin: "4px 0 10px", color: "#ffe8bf" },
+  blockIntroText: { margin: "0 0 10px", lineHeight: 1.5, color: "#ead7bd" },
+  blockIntroExample: { margin: 0, padding: "10px 12px", borderRadius: "12px", background: "rgba(255, 189, 115, .12)", color: "#ffdca4", fontWeight: "bold", lineHeight: 1.45 },
+  blockIntroBtn: {
+    marginTop: "18px",
+    width: "100%",
+    background: "linear-gradient(180deg, #f5a84e, #b76123)",
+    color: "#24140a",
+    border: "1px solid #ffd19a",
+    padding: "12px",
+    borderRadius: "14px",
+    cursor: "pointer",
+    fontWeight: "900",
+    fontSize: "16px",
+  },
   dragOverlayBlock: {
     background: "#111827",
     color: "white",
