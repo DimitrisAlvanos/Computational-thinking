@@ -11,7 +11,136 @@ const gameLabels = {
   shooter: "Shooter",
   "custom-miner": "Custom Miner",
   "custom-maze": "Custom Maze",
+  "custom-artist": "Custom Artist",
+  "custom-music": "Custom Music",
+  "custom-shooter": "Custom Shooter",
 };
+
+const normalizeActivityType = (activityType = "") => {
+  if (activityType.startsWith("custom-")) return activityType.replace("custom-", "");
+  return activityType || "unknown";
+};
+
+const getGameName = (activityType = "") => {
+  return gameLabels[activityType] || gameLabels[normalizeActivityType(activityType)] || activityType || "Unknown Game";
+};
+
+const buildErrorAnalysis = (studentReports) => {
+  const attempts = studentReports.length;
+
+  if (attempts === 0) {
+    return {
+      attempts: 0,
+      completed: 0,
+      failed: 0,
+      successRate: 0,
+      weakestGames: [],
+      weakestLevel: null,
+      summary: "There is not enough progress data for this student yet.",
+    };
+  }
+
+  const completed = studentReports.filter((r) => r.status === "completed").length;
+  const failed = attempts - completed;
+  const successRate = Math.round((completed / attempts) * 100);
+  const gameMap = {};
+  const levelMap = {};
+
+  studentReports.forEach((report) => {
+    const score = Number(report.score || 0);
+    const gameName = getGameName(report.activityType);
+    const levelKey = `${gameName} · Level ${report.level || "-"}`;
+    const isFailed = report.status !== "completed";
+
+    if (!gameMap[gameName]) {
+      gameMap[gameName] = {
+        label: gameName,
+        attempts: 0,
+        failed: 0,
+        completed: 0,
+        totalScore: 0,
+      };
+    }
+
+    gameMap[gameName].attempts += 1;
+    gameMap[gameName].totalScore += score;
+
+    if (isFailed) {
+      gameMap[gameName].failed += 1;
+    } else {
+      gameMap[gameName].completed += 1;
+    }
+
+    if (!levelMap[levelKey]) {
+      levelMap[levelKey] = {
+        label: levelKey,
+        attempts: 0,
+        failed: 0,
+        completed: 0,
+        totalScore: 0,
+      };
+    }
+
+    levelMap[levelKey].attempts += 1;
+    levelMap[levelKey].totalScore += score;
+
+    if (isFailed) {
+      levelMap[levelKey].failed += 1;
+    } else {
+      levelMap[levelKey].completed += 1;
+    }
+  });
+
+  const withRates = (items) =>
+    Object.values(items).map((item) => ({
+      ...item,
+      averageScore: item.attempts > 0 ? Math.round(item.totalScore / item.attempts) : 0,
+      failureRate: item.attempts > 0 ? Math.round((item.failed / item.attempts) * 100) : 0,
+      completionRate: item.attempts > 0 ? Math.round((item.completed / item.attempts) * 100) : 0,
+    }));
+
+  const weakestGames = withRates(gameMap)
+    .filter((game) => game.failed > 0 || game.failureRate > 0)
+    .sort((a, b) => b.failureRate - a.failureRate || b.failed - a.failed || a.averageScore - b.averageScore)
+    .slice(0, 3);
+
+  const weakestLevel = withRates(levelMap)
+    .filter((level) => level.failed > 0 || level.failureRate > 0)
+    .sort((a, b) => b.failureRate - a.failureRate || b.failed - a.failed || a.averageScore - b.averageScore)[0] || null;
+
+  return {
+    attempts,
+    completed,
+    failed,
+    successRate,
+    weakestGames,
+    weakestLevel,
+    summary:
+      failed === 0
+        ? "This student has no failed attempts in the current filters."
+        : "This section shows only where the student makes the most mistakes, without practice recommendations.",
+  };
+};
+
+function SuccessRatePie({ value, size = 120 }) {
+  const safeValue = Math.max(0, Math.min(100, Number(value || 0)));
+
+  return (
+    <div
+      style={{
+        ...styles.pieChart,
+        width: size,
+        height: size,
+        background: `conic-gradient(#22c55e 0 ${safeValue}%, #fee2e2 ${safeValue}% 100%)`,
+      }}
+    >
+      <div style={styles.pieCenter}>
+        <strong>{safeValue}%</strong>
+        <span>success</span>
+      </div>
+    </div>
+  );
+}
 
 export default function TeacherProgress() {
   const [reports, setReports] = useState([]);
@@ -260,6 +389,76 @@ export default function TeacherProgress() {
       .sort((a, b) => getDateValue(b.completedAt) - getDateValue(a.completedAt));
   }, [baseFilteredReports, selectedStudentKey]);
 
+  const selectedStudentErrorAnalysis = useMemo(() => {
+    if (!selectedStudent) return null;
+    return buildErrorAnalysis(selectedStudentReports);
+  }, [selectedStudent, selectedStudentReports]);
+
+  const selectedStudentLevelPerformance = useMemo(() => {
+    if (!selectedStudent) return [];
+
+    const grouped = {};
+
+    selectedStudentReports.forEach((report) => {
+      const taskKey = report.taskId || report.taskTitle || "unknown-task";
+      const activityType = report.activityType || "unknown";
+      const level = Number(report.level || 0);
+      const key = `${taskKey}__${activityType}__${level}`;
+
+      if (!grouped[key]) {
+        grouped[key] = {
+          key,
+          taskTitle: report.taskTitle || "Untitled Task",
+          activityType,
+          gameName: getGameName(activityType),
+          level: level || "-",
+          attempts: 0,
+          completedAttempts: 0,
+          totalCompletedScore: 0,
+          bestScore: null,
+          bestBlocks: null,
+        };
+      }
+
+      const item = grouped[key];
+      item.attempts += 1;
+
+      if (report.status === "completed") {
+        const score = Number(report.score || 0);
+        const blocks = Number(report.commandsUsed);
+
+        item.completedAttempts += 1;
+        item.totalCompletedScore += score;
+        item.bestScore =
+          item.bestScore === null ? score : Math.max(item.bestScore, score);
+
+        if (Number.isFinite(blocks)) {
+          item.bestBlocks =
+            item.bestBlocks === null ? blocks : Math.min(item.bestBlocks, blocks);
+        }
+      }
+    });
+
+    return Object.values(grouped)
+      .map((item) => ({
+        ...item,
+        completed: item.completedAttempts > 0,
+        averageScore:
+          item.completedAttempts > 0
+            ? Math.round(item.totalCompletedScore / item.completedAttempts)
+            : null,
+      }))
+      .sort((a, b) => {
+        const gameCompare = a.gameName.localeCompare(b.gameName);
+        if (gameCompare !== 0) return gameCompare;
+
+        const taskCompare = a.taskTitle.localeCompare(b.taskTitle);
+        if (taskCompare !== 0) return taskCompare;
+
+        return Number(a.level || 0) - Number(b.level || 0);
+      });
+  }, [selectedStudent, selectedStudentReports]);
+
   const filteredReports = useMemo(() => {
     let list = [...baseFilteredReports];
 
@@ -490,6 +689,14 @@ export default function TeacherProgress() {
 
                   <div style={styles.studentMeta}>{student.className}</div>
 
+                  <div style={styles.studentPieRow}>
+                    <SuccessRatePie value={student.completionRate} size={58} />
+                    <div>
+                      <span style={styles.studentPieLabel}>Success rate</span>
+                      <strong>{student.completionRate}%</strong>
+                    </div>
+                  </div>
+
                   <div style={styles.miniProgressTrack}>
                     <div
                       style={{
@@ -576,6 +783,138 @@ export default function TeacherProgress() {
                   <span>Avg Blocks</span>
                   <strong>{selectedStudent.averageBlocks}</strong>
                 </div>
+              </div>
+
+              {selectedStudentErrorAnalysis && (
+                <div style={styles.aiCoachCard}>
+                  <div style={styles.aiCoachHeader}>
+                    <div>
+                      <p style={styles.eyebrow}>Error Analysis</p>
+                      <h3 style={styles.aiCoachTitle}>Where does this student make the most mistakes?</h3>
+                      <p style={styles.aiCoachText}>{selectedStudentErrorAnalysis.summary}</p>
+                    </div>
+
+                    <SuccessRatePie value={selectedStudentErrorAnalysis.successRate} size={128} />
+                  </div>
+
+                  <div style={styles.aiCoachGrid}>
+                    <div style={styles.aiMiniBox}>
+                      <span>Attempts</span>
+                      <strong>{selectedStudentErrorAnalysis.attempts}</strong>
+                    </div>
+                    <div style={styles.aiMiniBox}>
+                      <span>Completed</span>
+                      <strong>{selectedStudentErrorAnalysis.completed}</strong>
+                    </div>
+                    <div style={styles.aiMiniBox}>
+                      <span>Failed</span>
+                      <strong>{selectedStudentErrorAnalysis.failed}</strong>
+                    </div>
+                  </div>
+
+                  <div style={styles.aiColumnsSimple}>
+                    <div>
+                      <h4 style={styles.aiListTitle}>Games with the most mistakes</h4>
+                      {selectedStudentErrorAnalysis.weakestGames.length === 0 ? (
+                        <p style={styles.aiCoachText}>No failed game attempts were detected yet.</p>
+                      ) : (
+                        <ul style={styles.aiList}>
+                          {selectedStudentErrorAnalysis.weakestGames.map((game) => (
+                            <li key={game.label}>
+                              <strong>{game.label}</strong>
+                              <span>
+                                Failed {game.failed}/{game.attempts} attempts · Failure rate {game.failureRate}% · Average score {game.averageScore}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div>
+                      <h4 style={styles.aiListTitle}>Level with the highest failure</h4>
+                      {!selectedStudentErrorAnalysis.weakestLevel ? (
+                        <p style={styles.aiCoachText}>No failed level attempt was detected yet.</p>
+                      ) : (
+                        <div style={styles.weakestLevelBox}>
+                          <strong>{selectedStudentErrorAnalysis.weakestLevel.label}</strong>
+                          <span>
+                            Failed {selectedStudentErrorAnalysis.weakestLevel.failed}/{selectedStudentErrorAnalysis.weakestLevel.attempts} attempts
+                          </span>
+                          <span>Failure rate {selectedStudentErrorAnalysis.weakestLevel.failureRate}%</span>
+                          <span>Average score {selectedStudentErrorAnalysis.weakestLevel.averageScore}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div style={styles.levelPerformanceSection}>
+                <div style={styles.levelPerformanceHeader}>
+                  <div>
+                    <p style={styles.eyebrow}>Level Performance</p>
+                    <h3 style={styles.levelPerformanceTitle}>Score and efficiency by level</h3>
+                    <p style={styles.subtitle}>
+                      Best and average scores use completed attempts. Failed attempts are still included in the attempt count.
+                    </p>
+                  </div>
+                </div>
+
+                {selectedStudentLevelPerformance.length === 0 ? (
+                  <div style={styles.levelPerformanceEmpty}>
+                    No level performance data is available for this student yet.
+                  </div>
+                ) : (
+                  <div style={styles.levelPerformanceTableWrap}>
+                    <table style={styles.levelPerformanceTable}>
+                      <thead>
+                        <tr>
+                          <th style={styles.levelTh}>Task</th>
+                          <th style={styles.levelTh}>Game</th>
+                          <th style={styles.levelTh}>Level</th>
+                          <th style={styles.levelTh}>Status</th>
+                          <th style={styles.levelTh}>Attempts</th>
+                          <th style={styles.levelTh}>Best Score</th>
+                          <th style={styles.levelTh}>Avg Score</th>
+                          <th style={styles.levelTh}>Best Blocks</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedStudentLevelPerformance.map((item) => (
+                          <tr key={item.key}>
+                            <td style={styles.levelTd}>
+                              <strong>{item.taskTitle}</strong>
+                            </td>
+                            <td style={styles.levelTd}>{item.gameName}</td>
+                            <td style={styles.levelTd}>Level {item.level}</td>
+                            <td style={styles.levelTd}>
+                              <span
+                                style={
+                                  item.completed
+                                    ? styles.completedBadge
+                                    : styles.failedBadge
+                                }
+                              >
+                                {item.completed ? "Completed" : "Not completed"}
+                              </span>
+                            </td>
+                            <td style={styles.levelTd}>{item.attempts}</td>
+                            <td style={styles.levelTd}>
+                              <strong>{item.bestScore ?? "-"}</strong>
+                            </td>
+                            <td style={styles.levelTd}>
+                              {item.averageScore ?? "-"}
+                            </td>
+                            <td style={styles.levelTd}>
+                              {item.bestBlocks ?? "-"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               <h3 style={styles.sectionTitle}>What this student has done</h3>
@@ -977,9 +1316,173 @@ const styles = {
     flexDirection: "column",
     gap: "6px",
   },
+  studentPieRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    marginTop: "12px",
+  },
+  studentPieLabel: {
+    display: "block",
+    color: "#6b7280",
+    fontSize: "12px",
+    marginBottom: "2px",
+  },
+  pieChart: {
+    borderRadius: "50%",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.05)",
+  },
+  pieCenter: {
+    width: "68%",
+    height: "68%",
+    background: "white",
+    borderRadius: "50%",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    fontSize: "12px",
+    color: "#111827",
+    textAlign: "center",
+    lineHeight: 1.2,
+  },
+  aiCoachCard: {
+    background: "#f8fafc",
+    border: "1px solid #dbeafe",
+    borderRadius: "18px",
+    padding: "20px",
+    marginBottom: "24px",
+  },
+  aiCoachHeader: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "18px",
+    flexWrap: "wrap",
+    marginBottom: "18px",
+  },
+  aiCoachTitle: {
+    margin: "6px 0",
+    fontSize: "22px",
+  },
+  aiCoachText: {
+    margin: 0,
+    color: "#4b5563",
+    lineHeight: 1.5,
+  },
+  aiCoachGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+    gap: "10px",
+    marginBottom: "14px",
+  },
+  aiMiniBox: {
+    background: "white",
+    border: "1px solid #e5e7eb",
+    borderRadius: "12px",
+    padding: "12px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "4px",
+  },
+  aiRecommendation: {
+    background: "#eff6ff",
+    color: "#1e3a8a",
+    borderRadius: "12px",
+    padding: "12px",
+    marginBottom: "16px",
+    lineHeight: 1.5,
+  },
+  aiColumns: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+    gap: "16px",
+  },
+  aiColumnsSimple: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+    gap: "16px",
+  },
+  weakestLevelBox: {
+    background: "white",
+    border: "1px solid #e5e7eb",
+    borderRadius: "14px",
+    padding: "14px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    color: "#374151",
+    lineHeight: 1.5,
+  },
+  aiListTitle: {
+    margin: "0 0 10px",
+  },
+  aiList: {
+    margin: 0,
+    paddingLeft: "18px",
+    color: "#374151",
+    lineHeight: 1.5,
+  },
   sectionTitle: {
     marginTop: "8px",
     marginBottom: "14px",
+  },
+  levelPerformanceSection: {
+    marginBottom: "26px",
+    padding: "20px",
+    borderRadius: "18px",
+    background: "#f8fafc",
+    border: "1px solid #e2e8f0",
+  },
+  levelPerformanceHeader: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: "14px",
+    marginBottom: "16px",
+    flexWrap: "wrap",
+  },
+  levelPerformanceTitle: {
+    margin: "6px 0",
+    fontSize: "22px",
+  },
+  levelPerformanceEmpty: {
+    background: "white",
+    border: "1px dashed #cbd5e1",
+    color: "#64748b",
+    padding: "16px",
+    borderRadius: "14px",
+  },
+  levelPerformanceTableWrap: {
+    width: "100%",
+    overflowX: "auto",
+    borderRadius: "14px",
+    border: "1px solid #e5e7eb",
+    background: "white",
+  },
+  levelPerformanceTable: {
+    width: "100%",
+    borderCollapse: "collapse",
+    minWidth: "860px",
+  },
+  levelTh: {
+    background: "#eff6ff",
+    color: "#1e3a8a",
+    padding: "11px 12px",
+    textAlign: "left",
+    whiteSpace: "nowrap",
+    fontSize: "13px",
+  },
+  levelTd: {
+    padding: "11px 12px",
+    borderTop: "1px solid #e5e7eb",
+    color: "#374151",
+    verticalAlign: "middle",
+    whiteSpace: "nowrap",
   },
   timelineList: {
     display: "flex",

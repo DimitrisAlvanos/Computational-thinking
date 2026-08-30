@@ -14,27 +14,48 @@ import {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const countMinerSourceBlocks = (blocks = []) => {
+  if (!Array.isArray(blocks)) return 0;
+
+  return blocks.reduce((total, block) => {
+    if (!block || typeof block !== "object") return total;
+
+    let count = 1;
+
+    if (block.type === "repeat" || block.type === "for") {
+      count += countMinerSourceBlocks(block.body || []);
+    }
+
+    if (block.type === "ifelse") {
+      count += countMinerSourceBlocks(block.thenBody || []);
+      count += countMinerSourceBlocks(block.elseBody || []);
+    }
+
+    return total + count;
+  }, 0);
+};
+
 const MINER_BLOCK_TUTORIALS = {
   repeat: {
     firstLevel: 3,
     symbol: "🔁",
     title: "New block: Repeat",
-    text: "Το Repeat τρέχει όσες φορές του πεις όλα τα blocks που βάζεις μέσα του. Είναι χρήσιμο όταν θες να κάνεις την ίδια κίνηση ή ενέργεια πολλές φορές χωρίς να γεμίζεις το πρόγραμμα με ίδια blocks.",
-    example: "Παράδειγμα: Repeat 3 times → Move Right σημαίνει ότι ο miner θα πάει δεξιά 3 φορές.",
+    text: "Το Repeat εκτελεί πολλές φορές τα blocks που βρίσκονται μέσα του. Από εδώ και πέρα οι πίστες είναι σχεδιασμένες ώστε η επανάληψη να δίνει πραγματικά μικρότερο και πιο αποδοτικό πρόγραμμα.",
+    example: "Παράδειγμα: Repeat 4 → Move Right + Pick Up συλλέγει μια σειρά από 4 διαμάντια με μόνο 3 source blocks.",
   },
   ifelse: {
     firstLevel: 5,
     symbol: "🔀",
-    title: "New block: If / Else",
-    text: "Το If / Else ελέγχει τι υπάρχει στο τωρινό τετράγωνο. Αν η συνθήκη είναι σωστή, τρέχει τα blocks στο IF. Αν δεν είναι σωστή, τρέχει τα blocks στο ELSE.",
+    title: "New blocks: If / Else & Shovel",
+    text: "Στα κρυφά τετράγωνα δεν ξέρεις από πριν αν υπάρχει diamond ή gravel. Το If / Else ελέγχει το τωρινό τετράγωνο: αν είναι diamond χρησιμοποιείς Pick Up, αλλιώς χρησιμοποιείς Shovel.",
     example: "Παράδειγμα: If current block is diamond → Pick Up, Else → Shovel.",
   },
   for: {
     firstLevel: 8,
     symbol: "🔂",
     title: "New block: Count With",
-    text: "Το Count With είναι ένας μετρητής. Ξεκινά από έναν αριθμό, τελειώνει σε έναν άλλο και κάθε φορά αλλάζει με το βήμα που του δίνεις. Τα blocks μέσα του εκτελούνται για κάθε τιμή του μετρητή.",
-    example: "Παράδειγμα: count with counter from 1 to 4 by 1 κάνει 4 επαναλήψεις και ο counter παίρνει τις τιμές 1, 2, 3, 4.",
+    text: "Το Count With δημιουργεί έναν μετρητή που αλλάζει τιμή σε κάθε επανάληψη. Το σημαντικό είναι ότι μπορείς να χρησιμοποιήσεις αυτή την τιμή μέσα σε Repeat, ώστε το πρόγραμμα να κάνει 1, μετά 2, μετά 3 κινήσεις.",
+    example: "Count With counter 1→3 + Repeat counter → ο miner κινείται πρώτα 1, μετά 2 και μετά 3 βήματα.",
   },
 };
 
@@ -70,176 +91,186 @@ export default function MinerGame() {
 
   const levels = {
     1: {
-      title: "Miner Game - Level 1",
+      title: "Level 1 - First Diamond",
+      goal: "Learn sequence: move to the diamond and collect it.",
       map: [
-        [0, 0, 0, 0, 0],
-        [0, 1, 1, 0, 0],
-        [0, 0, 0, 0, 0],
-        [0, 1, 0, 0, 0],
-        [0, 0, 0, 1, 0],
+        [0, 0, 0],
+        [1, 1, 0],
+        [1, 1, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: { "2-0": 1, "4-2": 2 },
+      diamonds: { "2-0": 1 },
       gravel: {},
       hiddenItems: {},
-      target: 3,
-      optimalBlocks: 7,
+      target: 1,
+      optimalBlocks: 3,
     },
     2: {
-      title: "Miner Game - Level 2",
+      title: "Level 2 - Turn the Corner",
+      goal: "Plan an ordered sequence using more than one movement direction.",
       map: [
-        [0, 0, 0, 1, 0],
-        [1, 1, 0, 1, 0],
-        [0, 0, 0, 0, 0],
-        [0, 1, 1, 1, 0],
-        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [1, 1, 1, 0],
+        [1, 1, 1, 0],
       ],
-      start: { x: 0, y: 2 },
-      diamonds: { "2-0": 2, "4-2": 3, "0-4": 1 },
+      start: { x: 0, y: 0 },
+      diamonds: { "3-0": 1, "3-2": 1 },
       gravel: {},
       hiddenItems: {},
-      target: 6,
-      optimalBlocks: 10,
+      target: 2,
+      optimalBlocks: 7,
     },
     3: {
-      title: "Miner Game - Level 3",
+      title: "Level 3 - Repeat the Mining",
+      goal: "Use Repeat to avoid writing Move + Pick Up four times.",
       map: [
-        [0, 0, 0, 0, 0],
-        [0, 1, 1, 1, 0],
-        [0, 0, 0, 0, 0],
-        [1, 1, 0, 1, 1],
         [0, 0, 0, 0, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: { "4-0": 4, "2-2": 2, "4-4": 4 },
+      diamonds: { "1-0": 1, "2-0": 1, "3-0": 1, "4-0": 1 },
       gravel: {},
       hiddenItems: {},
-      target: 10,
-      optimalBlocks: 13,
+      target: 4,
+      optimalBlocks: 3,
     },
     4: {
-      title: "Miner Game - Level 4",
+      title: "Level 4 - Two Repeating Tunnels",
+      goal: "Break the route into two repeated patterns: across the tunnel, then down.",
       map: [
-        [0, 0, 0, 0, 0, 0],
-        [0, 1, 1, 0, 1, 0],
-        [0, 0, 0, 0, 1, 0],
-        [1, 1, 0, 1, 0, 0],
-        [0, 0, 0, 1, 0, 1],
-        [0, 1, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [1, 1, 1, 1, 0],
+        [1, 1, 1, 1, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: { "3-0": 2, "2-3": 2, "5-5": 3 },
+      diamonds: {
+        "1-0": 1,
+        "2-0": 1,
+        "3-0": 1,
+        "4-0": 1,
+        "4-1": 1,
+        "4-2": 1,
+      },
       gravel: {},
       hiddenItems: {},
-      target: 7,
-      optimalBlocks: 16,
+      target: 6,
+      optimalBlocks: 6,
     },
     5: {
-      title: "Level 5 - Hidden Cave Dirt",
+      title: "Level 5 - Unknown Materials",
+      goal: "Use one If / Else inside Repeat to handle hidden diamonds and gravel correctly.",
       map: [
         [0, 0, 0, 0, 0, 0],
-        [1, 1, 0, 1, 1, 0],
-        [0, 0, 0, 0, 0, 0],
-        [0, 1, 1, 1, 0, 1],
-        [0, 0, 0, 0, 0, 0],
-        [0, 1, 0, 1, 1, 0],
       ],
-      start: { x: 0, y: 2 },
-      diamonds: { "5-0": 2 },
+      start: { x: 0, y: 0 },
+      diamonds: {},
       gravel: {},
-      hiddenItems: { "2-2": "diamond", "4-2": "gravel", "4-4": "diamond" },
-      target: 4,
-      optimalBlocks: 18,
+      hiddenItems: {
+        "1-0": "diamond",
+        "2-0": "gravel",
+        "3-0": "diamond",
+        "4-0": "gravel",
+        "5-0": "diamond",
+      },
+      target: 3,
+      optimalBlocks: 5,
     },
     6: {
-      title: "Level 6 - If / Else Cave Practice",
+      title: "Level 6 - Condition Around the Corner",
+      goal: "Reuse the same decision pattern in two different directions.",
       map: [
-        [0, 0, 0, 0, 0, 0],
-        [0, 1, 0, 1, 1, 0],
-        [0, 1, 0, 0, 0, 0],
-        [0, 0, 0, 1, 0, 1],
-        [1, 1, 0, 1, 0, 0],
-        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [1, 1, 1, 1, 0],
+        [1, 1, 1, 1, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: { "5-0": 1 },
+      diamonds: {},
       gravel: {},
-      hiddenItems: { "2-0": "gravel", "2-3": "diamond", "4-3": "gravel", "5-5": "diamond" },
+      hiddenItems: {
+        "1-0": "diamond",
+        "2-0": "gravel",
+        "3-0": "gravel",
+        "4-0": "diamond",
+        "4-1": "gravel",
+        "4-2": "diamond",
+      },
       target: 3,
-      optimalBlocks: 22,
+      optimalBlocks: 10,
     },
     7: {
-      title: "Level 7 - Darker Mine",
+      title: "Level 7 - Repeating Staircase",
+      goal: "Repeat a multi-step pattern: move right, decide, move down, decide.",
       map: [
-        [0, 0, 0, 1, 0, 0, 0],
-        [1, 1, 0, 1, 0, 1, 0],
-        [0, 0, 0, 0, 0, 1, 0],
-        [0, 1, 1, 1, 0, 0, 0],
-        [0, 0, 0, 0, 0, 1, 1],
-        [0, 1, 0, 1, 0, 0, 0],
-        [0, 0, 0, 1, 1, 1, 0],
+        [0, 0, 1, 1],
+        [1, 0, 0, 1],
+        [1, 1, 0, 0],
+        [1, 1, 1, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: { "6-0": 2 },
+      diamonds: {},
       gravel: {},
-      hiddenItems: { "2-2": "diamond", "4-2": "gravel", "4-4": "diamond", "2-6": "gravel", "6-6": "diamond" },
-      target: 5,
-      optimalBlocks: 28,
+      hiddenItems: {
+        "1-0": "diamond",
+        "1-1": "gravel",
+        "2-1": "diamond",
+        "2-2": "gravel",
+        "3-2": "gravel",
+        "3-3": "diamond",
+      },
+      target: 3,
+      optimalBlocks: 9,
     },
     8: {
-      title: "Level 8 - Long Mine Tunnel",
+      title: "Level 8 - Counter Tunnel",
+      goal: "Use Count With and the counter variable to move 1, then 2, then 3 spaces.",
       map: [
         [0, 0, 0, 0, 0, 0, 0],
-        [0, 1, 1, 1, 0, 1, 0],
-        [0, 0, 0, 1, 0, 1, 0],
-        [1, 1, 0, 0, 0, 0, 0],
-        [0, 0, 0, 1, 1, 1, 0],
-        [0, 1, 0, 0, 0, 0, 0],
-        [0, 1, 1, 1, 0, 1, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: { "6-3": 2 },
+      diamonds: { "1-0": 1, "3-0": 1, "6-0": 1 },
       gravel: {},
-      hiddenItems: { "4-0": "diamond", "4-2": "gravel", "2-3": "diamond", "2-5": "gravel", "4-6": "diamond" },
-      target: 5,
-      optimalBlocks: 30,
+      hiddenItems: {},
+      target: 3,
+      optimalBlocks: 4,
     },
     9: {
-      title: "Level 9 - Advanced Conditions",
+      title: "Level 9 - Counter Decisions",
+      goal: "Combine Count With, variable Repeat and If / Else on hidden materials.",
       map: [
-        [0, 0, 0, 0, 1, 0, 0],
-        [1, 1, 1, 0, 1, 0, 1],
         [0, 0, 0, 0, 0, 0, 0],
-        [0, 1, 0, 1, 1, 1, 0],
-        [0, 1, 0, 0, 0, 0, 0],
-        [0, 0, 0, 1, 1, 1, 0],
-        [1, 1, 0, 0, 0, 0, 0],
-      ],
-      start: { x: 0, y: 2 },
-      diamonds: { "6-0": 2 },
-      gravel: {},
-      hiddenItems: { "3-0": "gravel", "5-0": "diamond", "2-2": "diamond", "6-2": "gravel", "4-4": "diamond", "2-6": "gravel", "6-6": "diamond" },
-      target: 6,
-      optimalBlocks: 36,
-    },
-    10: {
-      title: "Level 10 - Final Crystal Cave",
-      map: [
-        [0, 0, 0, 0, 0, 0, 0, 0],
-        [0, 1, 1, 1, 0, 1, 1, 0],
-        [0, 0, 0, 1, 0, 0, 0, 0],
-        [1, 1, 0, 1, 1, 1, 0, 1],
-        [0, 0, 0, 0, 0, 1, 0, 0],
-        [0, 1, 1, 1, 0, 0, 0, 1],
-        [0, 0, 0, 1, 0, 1, 0, 0],
-        [1, 1, 0, 0, 0, 0, 0, 0],
       ],
       start: { x: 0, y: 0 },
-      diamonds: { "7-0": 2 },
+      diamonds: {},
       gravel: {},
-      hiddenItems: { "4-0": "gravel", "4-2": "diamond", "6-2": "gravel", "2-4": "diamond", "4-4": "gravel", "6-5": "diamond", "2-7": "gravel", "7-7": "diamond" },
-      target: 5,
-      optimalBlocks: 42,
+      hiddenItems: {
+        "1-0": "diamond",
+        "3-0": "gravel",
+        "6-0": "diamond",
+      },
+      target: 2,
+      optimalBlocks: 6,
+    },
+    10: {
+      title: "Level 10 - Final Logic Mine",
+      goal: "Final challenge: combine a counter, variable Repeat, movement and two If / Else decisions.",
+      map: [
+        [0, 0, 1, 1, 1, 1, 1],
+        [1, 0, 0, 0, 1, 1, 1],
+        [1, 1, 1, 0, 0, 0, 0],
+        [1, 1, 1, 1, 1, 1, 0],
+      ],
+      start: { x: 0, y: 0 },
+      diamonds: {},
+      gravel: {},
+      hiddenItems: {
+        "1-0": "diamond",
+        "1-1": "gravel",
+        "3-1": "gravel",
+        "3-2": "diamond",
+        "6-2": "gravel",
+        "6-3": "diamond",
+      },
+      target: 3,
+      optimalBlocks: 10,
     },
   };
 
@@ -255,12 +286,12 @@ export default function MinerGame() {
   const paletteBlocks = [
     { type: "move", label: "Move", direction: "right", symbol: "➡️" },
     { type: "pickup", label: "Pick Up", symbol: "⛏️" },
-    { type: "shovel", label: "Shovel", symbol: "🪏" },
     ...(level >= MINER_BLOCK_TUTORIALS.repeat.firstLevel || customLevel
       ? [{ type: "repeat", label: "Repeat", symbol: "🔁", times: 2, timesMode: "number", timesVar: "counter", body: [] }]
       : []),
     ...(level >= MINER_BLOCK_TUTORIALS.ifelse.firstLevel || customLevel
       ? [
+          { type: "shovel", label: "Shovel", symbol: "🪏" },
           {
             type: "ifelse",
             label: "If / Else",
@@ -272,7 +303,7 @@ export default function MinerGame() {
         ]
       : []),
     ...(level >= MINER_BLOCK_TUTORIALS.for.firstLevel || customLevel
-      ? [{ type: "for", label: "Count With", symbol: "🔂", varName: "counter", start: 1, end: 4, step: 1, body: [] }]
+      ? [{ type: "for", label: "Count With", symbol: "🔂", varName: "counter", start: 1, end: 3, step: 1, body: [] }]
       : []),
   ];
 
@@ -702,7 +733,7 @@ export default function MinerGame() {
       level: customLevel ? "Custom" : level,
       status,
       score,
-      commandsUsed: program.length,
+      commandsUsed: countMinerSourceBlocks(program),
       expandedCommandsUsed,
       diamondsCollected,
       targetDiamonds: currentLevel.target,
@@ -711,8 +742,9 @@ export default function MinerGame() {
   };
 
   const calculateScore = () => {
-    const penalty = Math.max(program.length - currentLevel.optimalBlocks, 0) * 10;
-    return Math.max(100 - penalty, 10);
+    const sourceBlocks = countMinerSourceBlocks(program);
+    const penalty = Math.max(sourceBlocks - currentLevel.optimalBlocks, 0) * 5;
+    return Math.max(100 - penalty, 50);
   };
 
   const getAIHint = async () => {
@@ -742,7 +774,7 @@ export default function MinerGame() {
           level: customLevel ? "custom" : level,
           title: currentLevel.title || "Miner Game",
           blocks: program,
-          blocksUsed: program.length,
+          blocksUsed: countMinerSourceBlocks(program),
           optimalBlocks: currentLevel.optimalBlocks,
           currentPosition: miner,
           collected,
@@ -993,6 +1025,9 @@ export default function MinerGame() {
         <div style={styles.layout}>
           <div style={styles.boardCard}>
             <h2 style={styles.counter}>💎 Diamonds: {collected} / {currentLevel.target}</h2>
+            {!customLevel && currentLevel.goal && (
+              <p style={styles.levelGoal}>🎯 {currentLevel.goal}</p>
+            )}
             <div style={styles.caveFrame}>
               <div style={styles.boardWrap}>
                 <div
@@ -1528,6 +1563,7 @@ const styles = {
     overflowX: "auto",
   },
   counter: { color: "#ffe4b5", marginTop: 0 },
+  levelGoal: { margin: "4px 0 16px", color: "#475569", fontWeight: "700", lineHeight: 1.45 },
   caveFrame: {
     display: "inline-block",
     padding: "16px",

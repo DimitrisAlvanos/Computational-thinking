@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./maze.css";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
@@ -13,9 +13,236 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const MAX_RUNTIME_STEPS = 500;
+
+const DIRS = [
+  { name: "north", dx: 0, dy: -1, symbol: "⬆️" },
+  { name: "east", dx: 1, dy: 0, symbol: "➡️" },
+  { name: "south", dx: 0, dy: 1, symbol: "⬇️" },
+  { name: "west", dx: -1, dy: 0, symbol: "⬅️" },
+];
+
+const DIRECTION_INDEX = {
+  north: 0,
+  east: 1,
+  south: 2,
+  west: 3,
+};
+
+const makeMazeMap = (rows, cols, pathCells, goal) => {
+  const map = Array.from({ length: rows }, () => Array(cols).fill(1));
+
+  pathCells.forEach(([x, y]) => {
+    if (map[y]?.[x] !== undefined) map[y][x] = 0;
+  });
+
+  if (map[goal.y]?.[goal.x] !== undefined) map[goal.y][goal.x] = 2;
+  return map;
+};
+
+// The levels follow the same educational progression as classic Blockly-style mazes,
+// but the layouts are original to Logic Builders.
+const DEFAULT_LEVELS = {
+  1: {
+    title: "Level 1 - Move Forward",
+    goalText: "Reach the flag using Move Forward.",
+    start: { x: 1, y: 3 },
+    startDirection: "east",
+    goal: { x: 5, y: 3 },
+    map: makeMazeMap(7, 7, [[1, 3], [2, 3], [3, 3], [4, 3], [5, 3]], { x: 5, y: 3 }),
+  },
+  2: {
+    title: "Level 2 - Learn to Turn",
+    goalText: "Use Move Forward and turns to reach the flag.",
+    start: { x: 1, y: 1 },
+    startDirection: "east",
+    goal: { x: 5, y: 4 },
+    map: makeMazeMap(
+      7,
+      7,
+      [[1, 1], [2, 1], [3, 1], [4, 1], [4, 2], [4, 3], [4, 4], [5, 4]],
+      { x: 5, y: 4 }
+    ),
+  },
+  3: {
+    title: "Level 3 - Repeat Until Goal",
+    goalText: "Solve the long corridor with only 2 source blocks.",
+    start: { x: 1, y: 3 },
+    startDirection: "east",
+    goal: { x: 5, y: 3 },
+    map: makeMazeMap(7, 7, [[1, 3], [2, 3], [3, 3], [4, 3], [5, 3]], { x: 5, y: 3 }),
+  },
+  4: {
+    title: "Level 4 - Repeating Pattern",
+    goalText: "Find the repeating movement pattern.",
+    start: { x: 1, y: 1 },
+    startDirection: "east",
+    goal: { x: 4, y: 4 },
+    map: makeMazeMap(
+      7,
+      7,
+      [[1, 1], [2, 1], [2, 2], [3, 2], [3, 3], [4, 3], [4, 4]],
+      { x: 4, y: 4 }
+    ),
+  },
+  5: {
+    title: "Level 5 - Loop and Turn",
+    goalText: "Use Repeat Until Goal to avoid repeating the same commands.",
+    start: { x: 1, y: 1 },
+    startDirection: "east",
+    goal: { x: 1, y: 2 },
+    map: makeMazeMap(
+      7,
+      7,
+      [[1, 1], [2, 1], [3, 1], [3, 2], [3, 3], [2, 3], [1, 3], [1, 2]],
+      { x: 1, y: 2 }
+    ),
+  },
+  6: {
+    title: "Level 6 - If Path",
+    goalText: "Check whether there is a path on the left before turning.",
+    start: { x: 1, y: 5 },
+    startDirection: "east",
+    goal: { x: 2, y: 1 },
+    map: makeMazeMap(
+      7,
+      7,
+      [
+        [1, 5], [2, 5], [3, 5], [4, 5], [5, 5],
+        [5, 4], [5, 3], [5, 2], [5, 1], [4, 1], [3, 1], [2, 1],
+      ],
+      { x: 2, y: 1 }
+    ),
+  },
+  7: {
+    title: "Level 7 - Choose a Path Direction",
+    goalText: "Use If Path with ahead, left or right.",
+    start: { x: 1, y: 1 },
+    startDirection: "east",
+    goal: { x: 3, y: 5 },
+    map: makeMazeMap(
+      7,
+      7,
+      [
+        [1, 1], [2, 1], [3, 1], [4, 1], [5, 1],
+        [5, 2], [5, 3], [5, 4], [5, 5], [4, 5], [3, 5],
+      ],
+      { x: 3, y: 5 }
+    ),
+  },
+  8: {
+    title: "Level 8 - Multiple Conditions",
+    goalText: "Combine path checks inside Repeat Until Goal.",
+    start: { x: 1, y: 5 },
+    startDirection: "east",
+    goal: { x: 1, y: 3 },
+    map: makeMazeMap(
+      7,
+      7,
+      [
+        [1, 5], [2, 5], [3, 5], [4, 5], [5, 5],
+        [5, 4], [5, 3], [5, 2], [5, 1],
+        [4, 1], [3, 1], [2, 1], [1, 1], [1, 2], [1, 3],
+      ],
+      { x: 1, y: 3 }
+    ),
+  },
+  9: {
+    title: "Level 9 - If / Else",
+    goalText: "Move when the path is clear; otherwise turn.",
+    start: { x: 1, y: 5 },
+    startDirection: "east",
+    goal: { x: 1, y: 3 },
+    map: makeMazeMap(
+      7,
+      7,
+      [
+        [1, 5], [2, 5], [3, 5], [4, 5], [5, 5],
+        [5, 4], [5, 3], [5, 2], [5, 1],
+        [4, 1], [3, 1], [2, 1], [1, 1], [1, 2], [1, 3],
+      ],
+      { x: 1, y: 3 }
+    ),
+  },
+  10: {
+    title: "Level 10 - Wall Follower",
+    goalText: "Final challenge: combine Repeat Until Goal, If Path and If / Else.",
+    start: { x: 1, y: 5 },
+    startDirection: "east",
+    goal: { x: 5, y: 1 },
+    map: makeMazeMap(
+      7,
+      7,
+      [
+        [1, 5], [2, 5], [3, 5], [3, 4], [3, 3], [4, 3], [5, 3], [5, 2], [5, 1],
+        [2, 4], [2, 3], [1, 3], [5, 4], [5, 5],
+      ],
+      { x: 5, y: 1 }
+    ),
+  },
+};
+
+// Source-block targets for the new scoring model.
+const DEFAULT_OPTIMAL_BLOCKS = {
+  1: 4,
+  2: 9,
+  3: 2,
+  4: 5,
+  5: 4,
+  6: 4,
+  7: 4,
+  8: 5,
+  9: 4,
+  10: 6,
+};
+
+// Inspired by the pedagogical idea of Blockly Games Maze: later levels have a
+// small block budget so loops and conditions are necessary.
+const DEFAULT_BLOCK_CAPACITY = {
+  1: Infinity,
+  2: Infinity,
+  3: 2,
+  4: 5,
+  5: 5,
+  6: 5,
+  7: 5,
+  8: 10,
+  9: 7,
+  10: 10,
+};
+
+const BLOCK_EXPLANATIONS = {
+  1: {
+    key: "maze-forward-turn",
+    icon: "🧭",
+    title: "Move Forward & Turn",
+    text: "Move Forward moves the robot one cell in the direction it is facing. Turn Left and Turn Right change its direction without moving it.",
+  },
+  3: {
+    key: "maze-repeat-until",
+    icon: "🔁",
+    title: "Repeat Until Goal",
+    text: "Repeat Until Goal keeps running the blocks inside it until the robot reaches the flag. It lets a short program perform many moves.",
+  },
+  6: {
+    key: "maze-if-path",
+    icon: "❓",
+    title: "If Path",
+    text: "If Path checks whether there is an open path relative to the robot: ahead, left or right. The blocks inside run only when that condition is true.",
+  },
+  9: {
+    key: "maze-if-else",
+    icon: "🔀",
+    title: "If / Else",
+    text: "If / Else chooses between two branches. If the selected path is open, the IF branch runs; otherwise the ELSE branch runs.",
+  },
+};
+
 export default function Maze() {
   const [level, setLevel] = useState(1);
-  const [player, setPlayer] = useState({ x: 0, y: 0 });
+  const [player, setPlayer] = useState({ ...DEFAULT_LEVELS[1].start });
+  const [facing, setFacing] = useState(DIRECTION_INDEX[DEFAULT_LEVELS[1].startDirection]);
   const [program, setProgram] = useState([]);
   const [message, setMessage] = useState("");
   const [blockIntro, setBlockIntro] = useState([]);
@@ -24,104 +251,17 @@ export default function Maze() {
   const [hintsUsed, setHintsUsed] = useState(0);
   const [running, setRunning] = useState(false);
   const [activeDrag, setActiveDrag] = useState(null);
+  const stopRequestedRef = useRef(false);
+
+  const [customMazeLevels, setCustomMazeLevels] = useState(null);
+  const [customOptimalBlocks, setCustomOptimalBlocks] = useState(null);
+  const [mazeTitle, setMazeTitle] = useState("Logic Builder Maze");
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
 
-  const [customMazeLevels, setCustomMazeLevels] = useState(null);
-  const [customOptimalBlocks, setCustomOptimalBlocks] = useState(null);
-  const [mazeTitle, setMazeTitle] = useState("Logic Builder Maze");
-  const [mazeRows, setMazeRows] = useState(5);
-  const [mazeCols, setMazeCols] = useState(5);
-
   const taskId = new URLSearchParams(window.location.search).get("taskId");
-
-  const defaultMazeLevels = {
-    1: [
-      [0, 0, 1, 0, 0],
-      [1, 0, 1, 0, 1],
-      [0, 0, 0, 0, 1],
-      [0, 1, 1, 0, 0],
-      [0, 0, 0, 1, 2],
-    ],
-    2: [
-      [0, 1, 0, 0, 0],
-      [0, 1, 0, 1, 0],
-      [0, 0, 0, 1, 0],
-      [1, 1, 0, 1, 0],
-      [0, 0, 0, 0, 2],
-    ],
-    3: [
-      [0, 1, 1, 0, 0],
-      [0, 0, 1, 0, 1],
-      [1, 0, 0, 0, 1],
-      [1, 1, 1, 0, 0],
-      [0, 0, 0, 0, 2],
-    ],
-    4: [
-      [0, 0, 0, 1, 0],
-      [1, 1, 0, 1, 0],
-      [0, 0, 0, 1, 0],
-      [0, 1, 1, 1, 0],
-      [0, 0, 0, 0, 2],
-    ],
-    5: [
-      [0, 1, 0, 0, 0],
-      [0, 1, 0, 1, 0],
-      [0, 0, 0, 1, 0],
-      [1, 1, 0, 1, 0],
-      [0, 0, 0, 0, 2],
-    ],
-    6: [
-      [0, 0, 1, 0, 0],
-      [0, 0, 1, 0, 1],
-      [1, 0, 1, 0, 1],
-      [1, 0, 0, 0, 1],
-      [1, 1, 1, 0, 2],
-    ],
-    7: [
-      [0, 0, 0, 1, 0],
-      [1, 1, 0, 1, 0],
-      [0, 0, 0, 1, 0],
-      [0, 1, 0, 0, 0],
-      [0, 1, 1, 1, 2],
-    ],
-    8: [
-      [0, 1, 0, 0, 0],
-      [0, 1, 0, 1, 1],
-      [0, 0, 0, 0, 0],
-      [1, 1, 1, 1, 0],
-      [0, 0, 0, 0, 2],
-    ],
-    9: [
-      [0, 0, 1, 0, 0],
-      [1, 0, 1, 0, 1],
-      [0, 0, 1, 0, 1],
-      [0, 1, 0, 0, 1],
-      [0, 1, 1, 1, 2],
-    ],
-    10: [
-      [0, 0, 0, 1, 0],
-      [1, 1, 0, 1, 0],
-      [0, 0, 0, 1, 1],
-      [0, 1, 0, 0, 0],
-      [1, 1, 1, 0, 2],
-    ],
-  };
-
-  const defaultOptimalBlocks = {
-    1: 6,
-    2: 5,
-    3: 7,
-    4: 6,
-    5: 7,
-    6: 8,
-    7: 8,
-    8: 9,
-    9: 10,
-    10: 11,
-  };
 
   useEffect(() => {
     const loadCustomMaze = async () => {
@@ -131,87 +271,78 @@ export default function Maze() {
       if (!taskSnap.exists()) return;
 
       const taskData = taskSnap.data();
-
-      if (taskData.activityType !== "custom-maze" || !taskData.customGameId) {
-        return;
-      }
+      if (taskData.activityType !== "custom-maze" || !taskData.customGameId) return;
 
       const gameSnap = await getDoc(doc(db, "customGames", taskData.customGameId));
       if (!gameSnap.exists()) return;
 
       const game = gameSnap.data();
-
       const loadedLevels = {};
       const customRows = game.rows || 5;
       const customCols = game.cols || 5;
 
-      for (let level = 1; level <= 10; level++) {
-        const cells = game.mazeLevels[level].cells;
+      for (let levelNumber = 1; levelNumber <= 10; levelNumber++) {
+        const raw = game.mazeLevels?.[levelNumber] || game.mazeLevels?.[String(levelNumber)];
+        if (!raw?.cells) continue;
 
-        loadedLevels[level] = [];
-
+        const map = [];
         for (let r = 0; r < customRows; r++) {
-          loadedLevels[level].push(
-            cells.slice(r * customCols, r * customCols + customCols)
-          );
+          map.push(raw.cells.slice(r * customCols, r * customCols + customCols));
         }
+
+        let goal = null;
+        for (let y = 0; y < map.length; y++) {
+          for (let x = 0; x < map[y].length; x++) {
+            if (map[y][x] === 2) goal = { x, y };
+          }
+        }
+
+        loadedLevels[levelNumber] = {
+          title: `${game.title || "Custom Maze Game"} - Level ${levelNumber}`,
+          goalText: "Reach the flag using the available programming blocks.",
+          map,
+          start: raw.start || game.start || { x: 0, y: 0 },
+          startDirection: raw.startDirection || game.startDirection || "east",
+          goal,
+        };
       }
 
-      setCustomMazeLevels(loadedLevels);
-      setCustomOptimalBlocks(game.optimalBlocks);
-      setMazeTitle(game.title || "Custom Maze Game");
-      setMazeRows(customRows);
-      setMazeCols(customCols);
+      if (Object.keys(loadedLevels).length > 0) {
+        setCustomMazeLevels(loadedLevels);
+        setCustomOptimalBlocks(game.optimalBlocks || null);
+        setMazeTitle(game.title || "Custom Maze Game");
+        setLevel(1);
+      }
     };
 
     loadCustomMaze();
   }, [taskId]);
 
-  const activeMazeLevels = customMazeLevels || defaultMazeLevels;
-  const activeOptimalBlocks = customOptimalBlocks || defaultOptimalBlocks;
-  const mazeMap = activeMazeLevels[level];
-
-
-  const blockExplanations = {
-    1: {
-      key: "maze-move",
-      icon: "➡️",
-      title: "Move Blocks",
-      text: "Move blocks move the player one cell up, down, left, or right. Use them to create the path to the goal."
-    },
-    3: {
-      key: "maze-repeat",
-      icon: "🔁",
-      title: "Repeat",
-      text: "Repeat runs the blocks inside it many times. It is useful when the same movement pattern happens again and again."
-    },
-    6: {
-      key: "maze-if-wall",
-      icon: "🧱",
-      title: "If Wall",
-      text: "If Wall checks whether there is a wall in the chosen direction. The blocks inside run only when that condition is true."
-    },
-    7: {
-      key: "maze-while-wall",
-      icon: "♾️",
-      title: "While Wall",
-      text: "While Wall keeps running the blocks inside as long as there is a wall in the selected direction. Be careful not to create an endless loop."
-    }
-  };
+  const activeMazeLevels = customMazeLevels || DEFAULT_LEVELS;
+  const activeOptimalBlocks = customOptimalBlocks || DEFAULT_OPTIMAL_BLOCKS;
+  const currentLevel = activeMazeLevels[level] || activeMazeLevels[1];
+  const mazeMap = currentLevel.map;
+  const mazeRows = mazeMap.length;
+  const mazeCols = mazeMap[0].length;
+  const isCustomMaze = Boolean(customMazeLevels);
+  const blockCapacity = isCustomMaze ? Infinity : DEFAULT_BLOCK_CAPACITY[level];
+  const blocksUsed = countSourceBlocks(program);
 
   useEffect(() => {
-    const currentLevelNumber = Number(level);
-    if (!currentLevelNumber) return;
+    resetLevelState(currentLevel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [level, customMazeLevels]);
 
-    const newlyAvailableExplanations = Object.entries(blockExplanations)
-      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+  useEffect(() => {
+    if (isCustomMaze) return;
+
+    const newlyAvailable = Object.entries(BLOCK_EXPLANATIONS)
+      .filter(([firstLevel]) => level >= Number(firstLevel))
       .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }))
       .filter((explanation) => localStorage.getItem(`maze-block-explanation-${explanation.key}`) !== "yes");
 
-    if (newlyAvailableExplanations.length > 0) {
-      setBlockIntro(newlyAvailableExplanations);
-    }
-  }, [level]);
+    if (newlyAvailable.length > 0) setBlockIntro(newlyAvailable);
+  }, [level, isCustomMaze]);
 
   const closeBlockIntro = () => {
     blockIntro.forEach((explanation) => {
@@ -221,102 +352,91 @@ export default function Maze() {
   };
 
   const showBlockExplanationsAgain = () => {
-    const currentLevelNumber = Number(level);
-    if (!currentLevelNumber) return;
-
-    Object.values(blockExplanations).forEach((item) => {
+    Object.values(BLOCK_EXPLANATIONS).forEach((item) => {
       localStorage.removeItem(`maze-block-explanation-${item.key}`);
     });
 
-    const availableExplanations = Object.entries(blockExplanations)
-      .filter(([firstLevel]) => currentLevelNumber >= Number(firstLevel))
+    const available = Object.entries(BLOCK_EXPLANATIONS)
+      .filter(([firstLevel]) => level >= Number(firstLevel))
       .map(([firstLevel, explanation]) => ({ firstLevel: Number(firstLevel), ...explanation }));
 
-    setBlockIntro(availableExplanations);
-  };
-
-  const getDirectionData = (direction) => {
-    const directions = {
-      up: { checkDx: 0, checkDy: -1 },
-      down: { checkDx: 0, checkDy: 1 },
-      left: { checkDx: -1, checkDy: 0 },
-      right: { checkDx: 1, checkDy: 0 },
-    };
-
-    return directions[direction];
-  };
-
-  const isContainerBlock = (block) => {
-    return (
-      block.type === "repeat" ||
-      block.type === "ifWall" ||
-      block.type === "whileWall"
-    );
+    setBlockIntro(available);
   };
 
   const getPaletteBlocks = () => {
-    const baseBlocks = [
-      { type: "move", label: "Move Up", dx: 0, dy: -1, symbol: "⬆️" },
-      { type: "move", label: "Move Down", dx: 0, dy: 1, symbol: "⬇️" },
-      { type: "move", label: "Move Left", dx: -1, dy: 0, symbol: "⬅️" },
-      { type: "move", label: "Move Right", dx: 1, dy: 0, symbol: "➡️" },
+    const blocks = [
+      { type: "moveForward", label: "Move Forward", symbol: "⬆️" },
+      { type: "turn", label: "Turn Left", symbol: "↩️", turn: "left" },
+      { type: "turn", label: "Turn Right", symbol: "↪️", turn: "right" },
     ];
 
-    if (level >= 3) {
-      baseBlocks.push({
-        type: "repeat",
-        label: "Repeat",
+    if (level >= 3 || isCustomMaze) {
+      blocks.push({
+        type: "repeatUntilGoal",
+        label: "Repeat Until Goal",
         symbol: "🔁",
-        times: 2,
         body: [],
       });
     }
 
-    if (level >= 6) {
-      baseBlocks.push(
-        {
-          type: "ifWall",
-          label: "IF wall",
-          symbol: "❓",
-          direction: "right",
-          checkDx: 1,
-          checkDy: 0,
-          body: [],
-        });
-        }
-    if (level >=7){
-          baseBlocks.push({
-          type: "whileWall",
-          label: "WHILE wall",
-          symbol: "🔄",
-          direction: "right",
-          checkDx: 1,
-          checkDy: 0,
-          body: [],
-        });
-    
+    if (level === 6 && !isCustomMaze) {
+      blocks.push({
+        type: "ifPath",
+        label: "If Path Left",
+        symbol: "❓",
+        condition: "left",
+        conditionLocked: true,
+        body: [],
+      });
+    } else if (level >= 7 || isCustomMaze) {
+      blocks.push({
+        type: "ifPath",
+        label: "If Path",
+        symbol: "❓",
+        condition: "ahead",
+        body: [],
+      });
     }
 
-    return baseBlocks;
+    if (level >= 9 || isCustomMaze) {
+      blocks.push({
+        type: "ifElse",
+        label: "If / Else",
+        symbol: "🔀",
+        condition: "ahead",
+        thenBody: [],
+        elseBody: [],
+      });
+    }
+
+    return blocks;
   };
 
   const makeBlock = (block) => ({
     ...block,
     id: crypto.randomUUID(),
-    body:
-      block.type === "repeat" ||
-      block.type === "ifWall" ||
-      block.type === "whileWall"
-        ? []
-        : undefined,
+    body: block.type === "repeatUntilGoal" || block.type === "ifPath" ? [] : undefined,
+    thenBody: block.type === "ifElse" ? [] : undefined,
+    elseBody: block.type === "ifElse" ? [] : undefined,
   });
+
+  const isSingleBodyContainer = (block) =>
+    block.type === "repeatUntilGoal" || block.type === "ifPath";
 
   const findBlockById = (blocks, blockId) => {
     for (const block of blocks) {
       if (block.id === blockId) return block;
-      if (isContainerBlock(block)) {
+
+      if (isSingleBodyContainer(block)) {
         const found = findBlockById(block.body || [], blockId);
         if (found) return found;
+      }
+
+      if (block.type === "ifElse") {
+        const foundThen = findBlockById(block.thenBody || [], blockId);
+        if (foundThen) return foundThen;
+        const foundElse = findBlockById(block.elseBody || [], blockId);
+        if (foundElse) return foundElse;
       }
     }
     return null;
@@ -326,9 +446,17 @@ export default function Maze() {
     for (let index = 0; index < blocks.length; index++) {
       const block = blocks[index];
       if (block.id === blockId) return { containerId, index };
-      if (isContainerBlock(block)) {
+
+      if (isSingleBodyContainer(block)) {
         const found = findBlockLocation(block.body || [], blockId, block.id);
         if (found) return found;
+      }
+
+      if (block.type === "ifElse") {
+        const foundThen = findBlockLocation(block.thenBody || [], blockId, `${block.id}:then`);
+        if (foundThen) return foundThen;
+        const foundElse = findBlockLocation(block.elseBody || [], blockId, `${block.id}:else`);
+        if (foundElse) return foundElse;
       }
     }
     return null;
@@ -338,9 +466,18 @@ export default function Maze() {
     blocks
       .filter((block) => block.id !== blockId)
       .map((block) => {
-        if (isContainerBlock(block)) {
+        if (isSingleBodyContainer(block)) {
           return { ...block, body: removeBlockById(block.body || [], blockId) };
         }
+
+        if (block.type === "ifElse") {
+          return {
+            ...block,
+            thenBody: removeBlockById(block.thenBody || [], blockId),
+            elseBody: removeBlockById(block.elseBody || [], blockId),
+          };
+        }
+
         return block;
       });
 
@@ -353,149 +490,207 @@ export default function Maze() {
     }
 
     return blocks.map((block) => {
-      if (block.id === containerId && isContainerBlock(block)) {
-        const body = [...(block.body || [])];
-        const safeIndex = insertIndex === null ? body.length : Math.max(0, Math.min(insertIndex, body.length));
-        body.splice(safeIndex, 0, newBlock);
-        return { ...block, body };
+      if (isSingleBodyContainer(block)) {
+        if (block.id === containerId) {
+          const body = [...(block.body || [])];
+          const safeIndex = insertIndex === null ? body.length : Math.max(0, Math.min(insertIndex, body.length));
+          body.splice(safeIndex, 0, newBlock);
+          return { ...block, body };
+        }
+
+        return {
+          ...block,
+          body: insertBlockInContainer(block.body || [], containerId, newBlock, insertIndex),
+        };
       }
 
-      if (isContainerBlock(block)) {
-        return { ...block, body: insertBlockInContainer(block.body || [], containerId, newBlock, insertIndex) };
+      if (block.type === "ifElse") {
+        if (containerId === `${block.id}:then`) {
+          const thenBody = [...(block.thenBody || [])];
+          const safeIndex = insertIndex === null ? thenBody.length : Math.max(0, Math.min(insertIndex, thenBody.length));
+          thenBody.splice(safeIndex, 0, newBlock);
+          return { ...block, thenBody };
+        }
+
+        if (containerId === `${block.id}:else`) {
+          const elseBody = [...(block.elseBody || [])];
+          const safeIndex = insertIndex === null ? elseBody.length : Math.max(0, Math.min(insertIndex, elseBody.length));
+          elseBody.splice(safeIndex, 0, newBlock);
+          return { ...block, elseBody };
+        }
+
+        return {
+          ...block,
+          thenBody: insertBlockInContainer(block.thenBody || [], containerId, newBlock, insertIndex),
+          elseBody: insertBlockInContainer(block.elseBody || [], containerId, newBlock, insertIndex),
+        };
       }
 
       return block;
     });
   };
-
-  const addBlockToContainer = (blocks, containerId, newBlock) => insertBlockInContainer(blocks, containerId, newBlock);
 
   const moveBlockBeforeTarget = (blocks, draggedBlockId, targetBlockId) => {
     if (draggedBlockId === targetBlockId) return blocks;
     const draggedBlock = findBlockById(blocks, draggedBlockId);
     if (!draggedBlock) return blocks;
+
     const withoutDragged = removeBlockById(blocks, draggedBlockId);
     const targetLocation = findBlockLocation(withoutDragged, targetBlockId);
     if (!targetLocation) return blocks;
-    return insertBlockInContainer(withoutDragged, targetLocation.containerId, draggedBlock, targetLocation.index);
+
+    return insertBlockInContainer(
+      withoutDragged,
+      targetLocation.containerId,
+      draggedBlock,
+      targetLocation.index
+    );
   };
 
   const moveBlockToContainerEnd = (blocks, draggedBlockId, containerId) => {
     const draggedBlock = findBlockById(blocks, draggedBlockId);
-    if (!draggedBlock || containerId === draggedBlockId) return blocks;
+    if (!draggedBlock) return blocks;
+
+    if (
+      containerId === draggedBlockId ||
+      containerId === `${draggedBlockId}:then` ||
+      containerId === `${draggedBlockId}:else`
+    ) {
+      return blocks;
+    }
+
     const withoutDragged = removeBlockById(blocks, draggedBlockId);
     return insertBlockInContainer(withoutDragged, containerId, draggedBlock);
   };
 
-  const updateRepeatTimes = (blocks, blockId, value) => {
-    return blocks.map((block) => {
-      if (block.id === blockId) {
-        return {
-          ...block,
-          times: Math.max(Number(value), 1),
-        };
+  const updateBlockById = (blocks, blockId, updater) =>
+    blocks.map((block) => {
+      if (block.id === blockId) return updater(block);
+
+      if (isSingleBodyContainer(block)) {
+        return { ...block, body: updateBlockById(block.body || [], blockId, updater) };
       }
 
-      if (isContainerBlock(block)) {
+      if (block.type === "ifElse") {
         return {
           ...block,
-          body: updateRepeatTimes(block.body, blockId, value),
-        };
-      }
-
-      return block;
-    });
-  };
-
-  const updateWallDirection = (blocks, blockId, direction) => {
-    const directionData = getDirectionData(direction);
-
-    return blocks.map((block) => {
-      if (block.id === blockId) {
-        return {
-          ...block,
-          direction,
-          checkDx: directionData.checkDx,
-          checkDy: directionData.checkDy,
-        };
-      }
-
-      if (isContainerBlock(block)) {
-        return {
-          ...block,
-          body: updateWallDirection(block.body, blockId, direction),
+          thenBody: updateBlockById(block.thenBody || [], blockId, updater),
+          elseBody: updateBlockById(block.elseBody || [], blockId, updater),
         };
       }
 
       return block;
     });
+
+  const updateTurnDirection = (blocks, blockId, value) =>
+    updateBlockById(blocks, blockId, (block) => ({
+      ...block,
+      turn: value,
+      label: value === "left" ? "Turn Left" : "Turn Right",
+      symbol: value === "left" ? "↩️" : "↪️",
+    }));
+
+  const updatePathCondition = (blocks, blockId, value) =>
+    updateBlockById(blocks, blockId, (block) => ({ ...block, condition: value }));
+
+  const handleDragStart = (event) => setActiveDrag(event.active.data.current);
+
+  const canAcceptProgram = (candidate) => {
+    if (!Number.isFinite(blockCapacity)) return true;
+    return countSourceBlocks(candidate) <= blockCapacity;
   };
 
-  const handleDragStart = (event) => {
-    setActiveDrag(event.active.data.current);
+  const rejectCapacity = () => {
+    setMessage(`⚠️ This level allows only ${blockCapacity} source blocks. Use loops or conditions to make the program shorter.`);
   };
 
   const handleDragEnd = (event) => {
     const { active, over } = event;
     setActiveDrag(null);
 
+    if (running) return;
+
     const draggedBlock = active.data.current;
     if (!draggedBlock) return;
 
     if (draggedBlock.from === "program") {
       if (!over || over.id === "trash-zone") {
-        setProgram((prev) => removeBlockById(prev, draggedBlock.blockId));
+        setProgram(removeBlockById(program, draggedBlock.blockId));
         setMessage("🗑 Block removed.");
         return;
       }
 
       if (over.data.current?.type === "program-block") {
-        setProgram((prev) => moveBlockBeforeTarget(prev, draggedBlock.blockId, over.data.current.blockId));
+        setProgram(moveBlockBeforeTarget(program, draggedBlock.blockId, over.data.current.blockId));
         setMessage("");
         return;
       }
 
       if (over.data.current?.containerId) {
-        setProgram((prev) => moveBlockToContainerEnd(prev, draggedBlock.blockId, over.data.current.containerId));
+        setProgram(moveBlockToContainerEnd(program, draggedBlock.blockId, over.data.current.containerId));
         setMessage("");
       }
-
       return;
     }
 
     if (!over || over.id === "trash-zone") return;
 
+    let candidate = program;
+    const newBlock = makeBlock(draggedBlock);
+
     if (over.data.current?.type === "program-block") {
-      setProgram((prev) => {
-        const targetLocation = findBlockLocation(prev, over.data.current.blockId);
-        if (!targetLocation) return prev;
-        return insertBlockInContainer(prev, targetLocation.containerId, makeBlock(draggedBlock), targetLocation.index);
-      });
-      setMessage("");
+      const targetLocation = findBlockLocation(program, over.data.current.blockId);
+      if (!targetLocation) return;
+      candidate = insertBlockInContainer(
+        program,
+        targetLocation.containerId,
+        newBlock,
+        targetLocation.index
+      );
+    } else {
+      const containerId = over.data.current?.containerId || over.id;
+      candidate = insertBlockInContainer(program, containerId, newBlock);
+    }
+
+    if (!canAcceptProgram(candidate)) {
+      rejectCapacity();
       return;
     }
 
-    setProgram((prev) => addBlockToContainer(prev, over.id, makeBlock(draggedBlock)));
+    setProgram(candidate);
     setMessage("");
   };
+
+  function resetLevelState(levelData) {
+    if (!levelData) return;
+    stopRequestedRef.current = false;
+    setProgram([]);
+    setPlayer({ ...levelData.start });
+    setFacing(DIRECTION_INDEX[levelData.startDirection] ?? 1);
+    setMessage(`🎯 ${levelData.goalText || "Reach the flag."}`);
+    setAiHint("");
+    setHintLoading(false);
+    setHintsUsed(0);
+    setRunning(false);
+  }
 
   const changeLevel = (newLevel) => {
     if (running) return;
-
     setLevel(newLevel);
-    setPlayer({ x: 0, y: 0 });
-    setProgram([]);
-    setMessage("");
-    setAiHint("");
-    setHintsUsed(0);
   };
 
-  const clearProgram = () => {
-    if (running) return;
-
+  const resetProgram = () => {
+    const wasRunning = running;
+    stopRequestedRef.current = wasRunning;
     setProgram([]);
-    setPlayer({ x: 0, y: 0 });
-    setMessage("");
+    setPlayer({ ...currentLevel.start });
+    setFacing(DIRECTION_INDEX[currentLevel.startDirection] ?? 1);
+    setMessage(`🎯 ${currentLevel.goalText || "Reach the flag."}`);
+    setAiHint("");
+    setHintsUsed(0);
+    setRunning(false);
+
+    if (!wasRunning) stopRequestedRef.current = false;
   };
 
   const isWallOrOut = (position) => {
@@ -507,140 +702,166 @@ export default function Maze() {
     ) {
       return true;
     }
-
     return mazeMap[position.y][position.x] === 1;
   };
 
-  const countExpandedCommands = (blocks) => {
-    let count = 0;
+  const getRelativeDirectionIndex = (directionIndex, relative) => {
+    if (relative === "left") return (directionIndex + 3) % 4;
+    if (relative === "right") return (directionIndex + 1) % 4;
+    return directionIndex;
+  };
 
-    blocks.forEach((block) => {
-      if (block.type === "repeat") {
-        count += block.times * countExpandedCommands(block.body);
-      } else if (block.type === "ifWall" || block.type === "whileWall") {
-        count += 1 + countExpandedCommands(block.body);
-      } else {
-        count += 1;
-      }
-    });
+  const isPathOpen = (position, directionIndex, relative) => {
+    const checkDirection = getRelativeDirectionIndex(directionIndex, relative);
+    const dir = DIRS[checkDirection];
+    return !isWallOrOut({ x: position.x + dir.dx, y: position.y + dir.dy });
+  };
 
-    return count;
+  const calculateScore = (sourceBlocks) => {
+    const optimal = Number(activeOptimalBlocks?.[level] || activeOptimalBlocks?.[String(level)] || 10);
+    const penalty = Math.max(sourceBlocks - optimal, 0) * 5;
+    return Math.max(100 - penalty, 50);
   };
 
   const runProgram = async () => {
+    if (running) return;
     if (program.length === 0) {
       setMessage("⚠️ Drag some blocks first!");
       return;
     }
 
+    const sourceBlocks = countSourceBlocks(program);
+    if (Number.isFinite(blockCapacity) && sourceBlocks > blockCapacity) {
+      rejectCapacity();
+      return;
+    }
+
+    stopRequestedRef.current = false;
     setRunning(true);
     setMessage("▶️ Running program...");
 
-    let current = { x: 0, y: 0 };
+    let current = { ...currentLevel.start };
+    let currentFacing = DIRECTION_INDEX[currentLevel.startDirection] ?? 1;
+    let executedCommands = 0;
+    let runtimeSteps = 0;
+
     setPlayer(current);
+    setFacing(currentFacing);
 
-    const expandedCommandsUsed = countExpandedCommands(program);
+    const atGoal = () => mazeMap[current.y]?.[current.x] === 2;
 
-    const checkGoal = async () => {
-      if (mazeMap[current.y][current.x] === 2) {
-        const score = calculateScore();
-        setMessage(`🎉 Success! Level ${level} completed! Score: ${score}`);
-        await saveProgress("completed", score, expandedCommandsUsed);
-        setRunning(false);
-        return true;
-      }
+    const fail = async (text) => {
+      setMessage(text);
+      await saveProgress("failed", 0, executedCommands, sourceBlocks);
+      setRunning(false);
+      return "failed";
+    };
 
-      return false;
+    const checkRuntimeLimit = async () => {
+      runtimeSteps += 1;
+      if (runtimeSteps <= MAX_RUNTIME_STEPS) return false;
+      await fail("❌ Program stopped: too many execution steps. Check your loop.");
+      return true;
     };
 
     const executeBlocks = async (blocks) => {
       for (const cmd of blocks) {
-        await wait(450);
+        if (stopRequestedRef.current) return "stopped";
+        if (await checkRuntimeLimit()) return "failed";
 
-        if (cmd.type === "repeat") {
-          for (let i = 0; i < cmd.times; i++) {
-            const result = await executeBlocks(cmd.body);
-            if (result === "success" || result === "failed") return result;
+        await wait(360);
+        if (stopRequestedRef.current) return "stopped";
+        executedCommands += 1;
+
+        if (cmd.type === "repeatUntilGoal") {
+          if (!cmd.body?.length) return await fail("⚠️ Repeat Until Goal is empty.");
+
+          let loopSafety = 0;
+          while (!atGoal()) {
+            if (stopRequestedRef.current) return "stopped";
+            loopSafety += 1;
+            if (loopSafety > 100) return await fail("❌ Repeat Until Goal stopped: possible infinite loop.");
+
+            const result = await executeBlocks(cmd.body || []);
+            if (result === "success" || result === "failed" || result === "stopped") return result;
           }
-
           continue;
         }
 
-        if (cmd.type === "ifWall") {
-          const checkPosition = {
-            x: current.x + cmd.checkDx,
-            y: current.y + cmd.checkDy,
-          };
+        if (cmd.type === "ifPath") {
+          const open = isPathOpen(current, currentFacing, cmd.condition || "ahead");
+          setMessage(`❓ Path ${cmd.condition || "ahead"}: ${open ? "OPEN" : "BLOCKED"}`);
 
-          if (isWallOrOut(checkPosition)) {
-            const result = await executeBlocks(cmd.body);
-            if (result === "success" || result === "failed") return result;
+          if (open) {
+            const result = await executeBlocks(cmd.body || []);
+            if (result === "success" || result === "failed" || result === "stopped") return result;
           }
-
           continue;
         }
 
-        if (cmd.type === "whileWall") {
-          let safetyCounter = 0;
-
-          while (
-            isWallOrOut({
-              x: current.x + cmd.checkDx,
-              y: current.y + cmd.checkDy,
-            })
-          ) {
-            safetyCounter++;
-
-            if (safetyCounter > 50) {
-              setMessage("❌ WHILE stopped: possible infinite loop.");
-              await saveProgress("failed", 0, expandedCommandsUsed);
-              setRunning(false);
-              return "failed";
-            }
-
-            const result = await executeBlocks(cmd.body);
-            if (result === "success" || result === "failed") return result;
-          }
-
+        if (cmd.type === "ifElse") {
+          const open = isPathOpen(current, currentFacing, cmd.condition || "ahead");
+          setMessage(`🔀 Path ${cmd.condition || "ahead"}: ${open ? "IF" : "ELSE"} branch`);
+          const branch = open ? cmd.thenBody : cmd.elseBody;
+          const result = await executeBlocks(branch || []);
+          if (result === "success" || result === "failed" || result === "stopped") return result;
           continue;
         }
 
-        const next = {
-          x: current.x + cmd.dx,
-          y: current.y + cmd.dy,
-        };
-
-        if (isWallOrOut(next)) {
-          setMessage("❌ You hit a wall or went out of bounds!");
-          await saveProgress("failed", 0, expandedCommandsUsed);
-          setRunning(false);
-          return "failed";
+        if (cmd.type === "turn") {
+          currentFacing = cmd.turn === "left"
+            ? (currentFacing + 3) % 4
+            : (currentFacing + 1) % 4;
+          setFacing(currentFacing);
+          setMessage(`${cmd.turn === "left" ? "↩️" : "↪️"} Turning ${cmd.turn}...`);
+          continue;
         }
 
-        current = next;
-        setPlayer(current);
+        if (cmd.type === "moveForward") {
+          const dir = DIRS[currentFacing];
+          const next = { x: current.x + dir.dx, y: current.y + dir.dy };
 
-        if (await checkGoal()) return "success";
+          if (isWallOrOut(next)) {
+            return await fail("❌ The robot hit a wall!");
+          }
+
+          current = next;
+          setPlayer(current);
+          setMessage(`${dir.symbol} Moving forward...`);
+
+          if (atGoal()) {
+            const score = calculateScore(sourceBlocks);
+            setMessage(`🎉 Success! Level ${level} completed! Score: ${score}`);
+            await saveProgress("completed", score, executedCommands, sourceBlocks);
+            setRunning(false);
+            return "success";
+          }
+        }
       }
 
       return "continue";
     };
 
+    if (atGoal()) {
+      const score = calculateScore(sourceBlocks);
+      await saveProgress("completed", score, executedCommands, sourceBlocks);
+      setMessage(`🎉 Success! Level ${level} completed! Score: ${score}`);
+      setRunning(false);
+      return;
+    }
+
     const result = await executeBlocks(program);
 
     if (result === "success" || result === "failed") return;
+    if (result === "stopped") {
+      setRunning(false);
+      return;
+    }
 
-    setMessage("⚠️ Program finished, but you did not reach the goal.");
-    await saveProgress("failed", 0, expandedCommandsUsed);
+    setMessage("⚠️ Program finished, but you did not reach the flag.");
+    await saveProgress("failed", 0, executedCommands, sourceBlocks);
     setRunning(false);
   };
-
-  const calculateScore = () => {
-    const optimal = activeOptimalBlocks[level] || 10;
-    const penalty = Math.max(program.length - optimal, 0) * 10;
-    return Math.max(100 - penalty, 10);
-  };
-
 
   const getAIHint = async () => {
     if (running || hintLoading) return;
@@ -659,15 +880,6 @@ export default function Maze() {
       setHintLoading(true);
       setAiHint("");
 
-      const goalPosition = (() => {
-        for (let y = 0; y < mazeMap.length; y++) {
-          for (let x = 0; x < mazeMap[y].length; x++) {
-            if (mazeMap[y][x] === 2) return { x, y };
-          }
-        }
-        return null;
-      })();
-
       const response = await fetch("http://localhost:5000/api/ai/hint", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -676,18 +888,21 @@ export default function Maze() {
           level,
           title: mazeTitle || "Maze Game",
           blocks: program,
-          blocksUsed: program.length,
-          optimalBlocks: activeOptimalBlocks[level] || 10,
+          blocksUsed: countSourceBlocks(program),
+          optimalBlocks: Number(activeOptimalBlocks?.[level] || activeOptimalBlocks?.[String(level)] || 10),
           currentPosition: player,
           collected: 0,
-          target: goalPosition,
+          target: currentLevel.goal,
           lastMessage: message,
           mapInfo: {
             rows: mazeRows,
             cols: mazeCols,
             player,
-            goal: goalPosition,
+            facing: DIRS[facing].name,
+            goal: currentLevel.goal,
             map: mazeMap,
+            blockCapacity: Number.isFinite(blockCapacity) ? blockCapacity : null,
+            availableBlocks: getPaletteBlocks().map((block) => block.type),
           },
         }),
       });
@@ -709,7 +924,7 @@ export default function Maze() {
     }
   };
 
-  const saveProgress = async (status, score, expandedCommandsUsed) => {
+  const saveProgress = async (status, score, executedCommands, sourceBlocks) => {
     const user = auth.currentUser;
     if (!user || !taskId) return;
 
@@ -723,45 +938,88 @@ export default function Maze() {
       taskTitle: taskSnap.exists() ? taskSnap.data().title : "Maze Game",
       classId: taskSnap.exists() ? taskSnap.data().classId : "",
       className: taskSnap.exists() ? taskSnap.data().className : "",
+      activityType: isCustomMaze ? "custom-maze" : "maze",
       status,
       score,
       level,
-      commandsUsed: program.length,
-      expandedCommandsUsed,
+      commandsUsed: sourceBlocks,
+      sourceBlocks,
+      expandedCommandsUsed: executedCommands,
+      executedCommands,
+      hintsUsed,
       completedAt: Date.now(),
     });
   };
 
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const directionSymbol = DIRS[facing]?.symbol || "➡️";
 
   return (
-    <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext
+      sensors={sensors}
+      collisionDetection={pointerWithin}
+      onDragStart={handleDragStart}
+      onDragEnd={handleDragEnd}
+    >
       <div className="maze-page">
         <div className="maze-header">
           <h1>{mazeTitle}</h1>
-          <p>Drag blocks into the program area and guide the robot to the goal.</p>
+          <p>Program the robot using forward movement, turns, loops and path conditions.</p>
 
           <div className="level-buttons">
             {Object.keys(activeMazeLevels).map((l) => (
               <button
                 key={l}
-                className={
-                  level === Number(l) ? "level-btn active-level" : "level-btn"
-                }
+                className={level === Number(l) ? "level-btn active-level" : "level-btn"}
                 onClick={() => changeLevel(Number(l))}
+                disabled={running}
               >
                 Level {l}
               </button>
             ))}
           </div>
-          <button type="button" onClick={showBlockExplanationsAgain} style={{ marginTop: "12px", border: "none", borderRadius: "999px", padding: "9px 13px", background: "#eef2ff", color: "#3730a3", fontWeight: "bold", cursor: "pointer" }}>
-            Show block explanations again
-          </button>
+
+          {!isCustomMaze && (
+            <button
+              type="button"
+              onClick={showBlockExplanationsAgain}
+              disabled={running}
+              style={{
+                marginTop: "12px",
+                border: "none",
+                borderRadius: "999px",
+                padding: "9px 13px",
+                background: "#eef2ff",
+                color: "#3730a3",
+                fontWeight: "bold",
+                cursor: "pointer",
+              }}
+            >
+              Show block explanations again
+            </button>
+          )}
         </div>
 
         <div className="maze-layout drag-layout">
           <div className="maze-board">
-            <h2>Level {level}</h2>
+            <h2>{currentLevel.title || `Level ${level}`}</h2>
+            <p style={{ marginTop: "-4px", color: "#475569", fontWeight: 600 }}>
+              {currentLevel.goalText}
+            </p>
+
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "center",
+                gap: "10px",
+                flexWrap: "wrap",
+                marginBottom: "14px",
+              }}
+            >
+              <span style={hudBadgeStyle}>🧭 Facing: {DIRS[facing]?.name}</span>
+              <span style={hudBadgeStyle}>
+                🧩 Blocks: {blocksUsed}{Number.isFinite(blockCapacity) ? ` / ${blockCapacity}` : " / ∞"}
+              </span>
+            </div>
 
             <div
               id="maze"
@@ -772,13 +1030,25 @@ export default function Maze() {
             >
               {mazeMap.map((row, y) =>
                 row.map((cell, x) => {
+                  const hasPlayer = player.x === x && player.y === y;
                   let className = "cell";
-
                   if (cell === 1) className += " wall";
                   if (cell === 2) className += " goal";
-                  if (player.x === x && player.y === y) className += " player";
+                  if (hasPlayer) className += " player";
 
-                  return <div key={`${x}-${y}`} className={className}></div>;
+                  return (
+                    <div key={`${x}-${y}`} className={className}>
+                      {cell === 2 && <span style={goalMarkerStyle}>🏁</span>}
+                      {hasPlayer && (
+                        <span
+                          title={`Facing ${DIRS[facing]?.name}`}
+                          style={playerDirectionStyle}
+                        >
+                          🤖<span style={{ fontSize: "13px" }}>{directionSymbol}</span>
+                        </span>
+                      )}
+                    </div>
+                  );
                 })
               )}
             </div>
@@ -793,8 +1063,8 @@ export default function Maze() {
             <div className="drag-block-list">
               {getPaletteBlocks().map((block, index) => (
                 <DraggablePaletteBlock
-                  key={`${block.label}-${index}`}
-                  id={`palette-${block.label}-${index}`}
+                  key={`${block.type}-${block.label}-${index}`}
+                  id={`palette-${block.type}-${index}`}
                   block={block}
                 />
               ))}
@@ -812,14 +1082,11 @@ export default function Maze() {
                   <ProgramBlock
                     key={block.id}
                     block={block}
-                    updateRepeatTimes={(id, value) =>
-                      setProgram((prev) => updateRepeatTimes(prev, id, value))
-                    }
-                    updateWallDirection={(id, direction) =>
-                      setProgram((prev) =>
-                        updateWallDirection(prev, id, direction)
-                      )
-                    }
+                    level={level}
+                    isCustomMaze={isCustomMaze}
+                    setProgram={setProgram}
+                    updateTurnDirection={updateTurnDirection}
+                    updatePathCondition={updatePathCondition}
                   />
                 ))
               )}
@@ -828,53 +1095,72 @@ export default function Maze() {
             <TrashZone />
 
             <div className="actions">
-              <button className="run-btn" onClick={runProgram}>
+              <button className="run-btn" onClick={runProgram} disabled={running}>
                 ▶ Run
               </button>
 
-              <button className="clear-btn" onClick={clearProgram}>
-                🗑 Clear
+              <button className="clear-btn" onClick={resetProgram}>
+                {running ? "⛔ Stop / Reset" : "↺ Reset"}
               </button>
 
               <button
                 onClick={getAIHint}
                 disabled={running || hintLoading}
-                style={{ flex: 1, background: "#7c3aed", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" }}
+                style={{
+                  flex: 1,
+                  background: "#7c3aed",
+                  color: "white",
+                  border: "none",
+                  padding: "12px",
+                  borderRadius: "12px",
+                  cursor: "pointer",
+                  fontWeight: "bold",
+                }}
               >
                 {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
               </button>
             </div>
 
             {aiHint && (
-              <div style={{ marginTop: "-6px", marginBottom: "18px", padding: "13px", borderRadius: "14px", background: "#f5f3ff", border: "1px solid #c4b5fd", color: "#4c1d95" }}>
+              <div
+                style={{
+                  marginTop: "-6px",
+                  marginBottom: "18px",
+                  padding: "13px",
+                  borderRadius: "14px",
+                  background: "#f5f3ff",
+                  border: "1px solid #c4b5fd",
+                  color: "#4c1d95",
+                }}
+              >
                 <strong>🤖 AI Hint</strong>
                 <p style={{ margin: "6px 0 0", lineHeight: 1.45 }}>{aiHint}</p>
               </div>
             )}
 
-            <a className="back-link" href="/student-tasks">
-              Back to Activities
-            </a>
+            <a className="back-link" href="/student-tasks">Back to Activities</a>
           </div>
         </div>
       </div>
 
-        {blockIntro.length > 0 && (
-          <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}>
-            <div style={{ width: "min(540px, 100%)", maxHeight: "85vh", overflowY: "auto", background: "white", borderRadius: "24px", padding: "26px", boxShadow: "0 24px 70px rgba(0,0,0,.25)", color: "#111827", textAlign: "left", position: "relative" }}>
-              <button type="button" onClick={closeBlockIntro} style={{ position: "absolute", right: "16px", top: "12px", border: "none", background: "transparent", fontSize: "28px", cursor: "pointer", color: "#6b7280" }}>×</button>
-              <div style={{ color: "#2563eb", fontWeight: "900", fontSize: "13px", letterSpacing: "1px", marginBottom: "14px" }}>BLOCK EXPLANATIONS</div>
-              {blockIntro.map((explanation) => (
-                <div key={explanation.key} style={{ padding: "14px 0", borderTop: "1px solid #e5e7eb" }}>
-                  <div style={{ fontSize: "34px", marginBottom: "6px" }}>{explanation.icon}</div>
-                  <h2 style={{ margin: "0 0 8px", fontSize: "24px" }}>{explanation.title}</h2>
-                  <p style={{ margin: 0, color: "#374151", lineHeight: 1.55 }}>{explanation.text}</p>
-                </div>
-              ))}
-              <button type="button" onClick={closeBlockIntro} style={{ marginTop: "20px", width: "100%", border: "none", borderRadius: "14px", padding: "13px", background: "#2563eb", color: "white", fontWeight: "bold", cursor: "pointer" }}>Got it</button>
-            </div>
+      {blockIntro.length > 0 && (
+        <div style={modalBackdropStyle}>
+          <div style={modalStyle}>
+            <button type="button" onClick={closeBlockIntro} style={modalCloseStyle}>×</button>
+            <div style={modalLabelStyle}>BLOCK EXPLANATIONS</div>
+
+            {blockIntro.map((explanation) => (
+              <div key={explanation.key} style={modalItemStyle}>
+                <div style={{ fontSize: "34px", marginBottom: "6px" }}>{explanation.icon}</div>
+                <h2 style={{ margin: "0 0 8px", fontSize: "24px" }}>{explanation.title}</h2>
+                <p style={{ margin: 0, color: "#374151", lineHeight: 1.55 }}>{explanation.text}</p>
+              </div>
+            ))}
+
+            <button type="button" onClick={closeBlockIntro} style={modalButtonStyle}>Got it</button>
           </div>
-        )}
+        </div>
+      )}
 
       <DragOverlay>
         {activeDrag ? (
@@ -887,28 +1173,45 @@ export default function Maze() {
   );
 }
 
-function DraggablePaletteBlock({ id, block }) {
-  const { attributes, listeners, setNodeRef, isDragging } =
-    useDraggable({
-      id,
-      data: { ...block, from: "palette" },
-    });
+function countSourceBlocks(blocks) {
+  let total = 0;
 
-  const style = {
-    opacity: isDragging ? 0.35 : 1,
-  };
+  for (const block of blocks || []) {
+    total += 1;
+
+    if (block.type === "repeatUntilGoal" || block.type === "ifPath") {
+      total += countSourceBlocks(block.body || []);
+    }
+
+    if (block.type === "ifElse") {
+      total += countSourceBlocks(block.thenBody || []);
+      total += countSourceBlocks(block.elseBody || []);
+    }
+  }
+
+  return total;
+}
+
+function DraggablePaletteBlock({ id, block }) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id,
+    data: { ...block, from: "palette" },
+  });
+
+  const style = { opacity: isDragging ? 0.35 : 1 };
+
+  const className =
+    block.type === "repeatUntilGoal"
+      ? "drag-block repeat-drag-block"
+      : block.type === "ifPath" || block.type === "ifElse"
+      ? "drag-block if-drag-block"
+      : "drag-block";
 
   return (
     <button
       ref={setNodeRef}
       style={style}
-      className={
-        block.type === "repeat"
-          ? "drag-block repeat-drag-block"
-          : block.type === "ifWall" || block.type === "whileWall"
-          ? "drag-block if-drag-block"
-          : "drag-block"
-      }
+      className={className}
       {...listeners}
       {...attributes}
     >
@@ -918,7 +1221,10 @@ function DraggablePaletteBlock({ id, block }) {
 }
 
 function DroppableProgramArea({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id, data: { containerId: id } });
+  const { setNodeRef, isOver } = useDroppable({
+    id,
+    data: { containerId: id },
+  });
 
   return (
     <div
@@ -932,6 +1238,7 @@ function DroppableProgramArea({ id, children }) {
 
 function TrashZone() {
   const { setNodeRef, isOver } = useDroppable({ id: "trash-zone" });
+
   return (
     <div
       ref={setNodeRef}
@@ -953,7 +1260,22 @@ function TrashZone() {
   );
 }
 
-function ProgramBlock({ block, updateRepeatTimes, updateWallDirection }) {
+function ProgramBlock({
+  block,
+  level,
+  isCustomMaze,
+  setProgram,
+  updateTurnDirection,
+  updatePathCondition,
+}) {
+  const commonProps = {
+    level,
+    isCustomMaze,
+    setProgram,
+    updateTurnDirection,
+    updatePathCondition,
+  };
+
   const { attributes, listeners, setNodeRef: setDraggableRef, isDragging } = useDraggable({
     id: `program-${block.id}`,
     data: { ...block, from: "program", blockId: block.id },
@@ -976,126 +1298,152 @@ function ProgramBlock({ block, updateRepeatTimes, updateWallDirection }) {
   };
 
   const dragHandle = (
-    <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "24px", height: "24px", marginRight: "8px", borderRadius: "7px", background: "rgba(255,255,255,.45)", cursor: "grab", userSelect: "none", touchAction: "none" }} {...listeners} {...attributes}>☰</span>
+    <span
+      style={dragHandleStyle}
+      {...listeners}
+      {...attributes}
+      title="Drag block"
+    >
+      ☰
+    </span>
   );
-  if (block.type === "repeat") {
+
+  if (block.type === "repeatUntilGoal") {
     return (
       <div ref={setBlockRefs} className="program-repeat-block" style={dragStyle}>
         <div className="program-repeat-header">
-          {dragHandle}
-          🔁 Repeat{" "}
-          <input
-            type="number"
-            min="1"
-            value={block.times}
-            onChange={(e) => updateRepeatTimes(block.id, e.target.value)}
-            className="repeat-input-inline"
-          />{" "}
-          times
+          {dragHandle} 🔁 Repeat until 🏁
         </div>
 
         <BlockBodyDropZone id={block.id}>
-          {block.body.length === 0 ? (
-            <p className="empty-repeat">Drop blocks inside repeat.</p>
-          ) : (
+          {block.body?.length ? (
             block.body.map((child) => (
-              <ProgramBlock
-                key={child.id}
-                block={child}
-                updateRepeatTimes={updateRepeatTimes}
-                updateWallDirection={updateWallDirection}
-              />
+              <ProgramBlock key={child.id} block={child} {...commonProps} />
             ))
+          ) : (
+            <p className="empty-repeat">Drop blocks inside Repeat Until Goal.</p>
           )}
         </BlockBodyDropZone>
       </div>
     );
   }
 
-  if (block.type === "ifWall") {
+  if (block.type === "ifPath") {
+    const locked = block.conditionLocked || (level === 6 && !isCustomMaze);
+
     return (
       <div ref={setBlockRefs} className="program-repeat-block if-program-block" style={dragStyle}>
         <div className="program-repeat-header">
-          {dragHandle}
-          ❓ IF wall{" "}
+          {dragHandle} ❓ IF path
           <select
-            value={block.direction}
-            onChange={(e) => updateWallDirection(block.id, e.target.value)}
+            value={block.condition || "ahead"}
+            disabled={locked}
+            onChange={(e) =>
+              setProgram((prev) => updatePathCondition(prev, block.id, e.target.value))
+            }
             className="repeat-input-inline"
           >
-            <option value="up">up</option>
-            <option value="down">down</option>
-            <option value="left">left</option>
-            <option value="right">right</option>
-          </select>{" "}
+            {locked ? (
+              <option value="left">left</option>
+            ) : (
+              <>
+                <option value="ahead">ahead</option>
+                <option value="left">left</option>
+                <option value="right">right</option>
+              </>
+            )}
+          </select>
           DO:
         </div>
 
         <BlockBodyDropZone id={block.id}>
-          {block.body.length === 0 ? (
-            <p className="empty-repeat">Drop blocks inside IF.</p>
-          ) : (
+          {block.body?.length ? (
             block.body.map((child) => (
-              <ProgramBlock
-                key={child.id}
-                block={child}
-                updateRepeatTimes={updateRepeatTimes}
-                updateWallDirection={updateWallDirection}
-              />
+              <ProgramBlock key={child.id} block={child} {...commonProps} />
             ))
+          ) : (
+            <p className="empty-repeat">Drop IF blocks here.</p>
           )}
         </BlockBodyDropZone>
       </div>
     );
   }
 
-  if (block.type === "whileWall") {
+  if (block.type === "ifElse") {
     return (
       <div ref={setBlockRefs} className="program-repeat-block if-program-block" style={dragStyle}>
         <div className="program-repeat-header">
-          {dragHandle}
-          🔄 WHILE wall{" "}
+          {dragHandle} 🔀 IF path
           <select
-            value={block.direction}
-            onChange={(e) => updateWallDirection(block.id, e.target.value)}
+            value={block.condition || "ahead"}
+            onChange={(e) =>
+              setProgram((prev) => updatePathCondition(prev, block.id, e.target.value))
+            }
             className="repeat-input-inline"
           >
-            <option value="up">up</option>
-            <option value="down">down</option>
+            <option value="ahead">ahead</option>
             <option value="left">left</option>
             <option value="right">right</option>
-          </select>{" "}
-          DO:
+          </select>
         </div>
 
-        <BlockBodyDropZone id={block.id}>
-          {block.body.length === 0 ? (
-            <p className="empty-repeat">Drop blocks inside WHILE.</p>
-          ) : (
-            block.body.map((child) => (
-              <ProgramBlock
-                key={child.id}
-                block={child}
-                updateRepeatTimes={updateRepeatTimes}
-                updateWallDirection={updateWallDirection}
-              />
+        <div style={branchLabelStyle}>IF / DO</div>
+        <BlockBodyDropZone id={`${block.id}:then`}>
+          {block.thenBody?.length ? (
+            block.thenBody.map((child) => (
+              <ProgramBlock key={child.id} block={child} {...commonProps} />
             ))
+          ) : (
+            <p className="empty-repeat">Drop IF blocks here.</p>
           )}
         </BlockBodyDropZone>
+
+        <div style={branchLabelStyle}>ELSE</div>
+        <BlockBodyDropZone id={`${block.id}:else`}>
+          {block.elseBody?.length ? (
+            block.elseBody.map((child) => (
+              <ProgramBlock key={child.id} block={child} {...commonProps} />
+            ))
+          ) : (
+            <p className="empty-repeat">Drop ELSE blocks here.</p>
+          )}
+        </BlockBodyDropZone>
+      </div>
+    );
+  }
+
+  if (block.type === "turn") {
+    return (
+      <div ref={setBlockRefs} className="program-normal-block" style={dragStyle}>
+        {dragHandle}
+        {block.turn === "left" ? "↩️" : "↪️"} Turn
+        <select
+          value={block.turn || "left"}
+          onChange={(e) =>
+            setProgram((prev) => updateTurnDirection(prev, block.id, e.target.value))
+          }
+          className="repeat-input-inline"
+          style={{ marginLeft: "8px" }}
+        >
+          <option value="left">left</option>
+          <option value="right">right</option>
+        </select>
       </div>
     );
   }
 
   return (
     <div ref={setBlockRefs} className="program-normal-block" style={dragStyle}>
-      {dragHandle}
-      {block.symbol} {block.label}
+      {dragHandle} ⬆️ Move Forward
     </div>
   );
 }
 
 function BlockBodyDropZone({ id, children }) {
-  const { setNodeRef, isOver } = useDroppable({ id, data: { containerId: id } });
+  const { setNodeRef, isOver } = useDroppable({
+    id,
+    data: { containerId: id },
+  });
 
   return (
     <div
@@ -1106,3 +1454,113 @@ function BlockBodyDropZone({ id, children }) {
     </div>
   );
 }
+
+const hudBadgeStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "6px",
+  padding: "7px 11px",
+  borderRadius: "999px",
+  background: "#eef2ff",
+  color: "#3730a3",
+  fontWeight: "800",
+  fontSize: "13px",
+};
+
+const playerDirectionStyle = {
+  position: "relative",
+  zIndex: 5,
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "1px",
+  fontSize: "23px",
+  lineHeight: 1,
+};
+
+const goalMarkerStyle = {
+  position: "absolute",
+  fontSize: "25px",
+  zIndex: 3,
+};
+
+const branchLabelStyle = {
+  fontWeight: "900",
+  fontSize: "12px",
+  color: "#5b21b6",
+  margin: "10px 0 5px 10px",
+};
+
+const dragHandleStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: "24px",
+  height: "24px",
+  marginRight: "8px",
+  borderRadius: "7px",
+  background: "rgba(255,255,255,.45)",
+  cursor: "grab",
+  userSelect: "none",
+  touchAction: "none",
+};
+
+const modalBackdropStyle = {
+  position: "fixed",
+  inset: 0,
+  background: "rgba(15, 23, 42, 0.55)",
+  zIndex: 9999,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: "20px",
+};
+
+const modalStyle = {
+  width: "min(540px, 100%)",
+  maxHeight: "85vh",
+  overflowY: "auto",
+  background: "white",
+  borderRadius: "24px",
+  padding: "26px",
+  boxShadow: "0 24px 70px rgba(0,0,0,.25)",
+  color: "#111827",
+  textAlign: "left",
+  position: "relative",
+};
+
+const modalCloseStyle = {
+  position: "absolute",
+  right: "16px",
+  top: "12px",
+  border: "none",
+  background: "transparent",
+  fontSize: "28px",
+  cursor: "pointer",
+  color: "#6b7280",
+};
+
+const modalLabelStyle = {
+  color: "#2563eb",
+  fontWeight: "900",
+  fontSize: "13px",
+  letterSpacing: "1px",
+  marginBottom: "14px",
+};
+
+const modalItemStyle = {
+  padding: "14px 0",
+  borderTop: "1px solid #e5e7eb",
+};
+
+const modalButtonStyle = {
+  marginTop: "20px",
+  width: "100%",
+  border: "none",
+  borderRadius: "14px",
+  padding: "13px",
+  background: "#2563eb",
+  color: "white",
+  fontWeight: "bold",
+  cursor: "pointer",
+};

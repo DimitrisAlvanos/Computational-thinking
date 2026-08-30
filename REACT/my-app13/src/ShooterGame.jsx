@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { calculateEfficiencyScore, countSourceBlocks } from "./scoring";
 import {
   DndContext,
   DragOverlay,
@@ -37,14 +38,24 @@ const buildCustomShooterLevels = (game) => {
     };
 
     custom[i] = {
+      title: `${game?.title || "Custom Target Shooter"} - Level ${i}`,
+      goal: "Defeat the target using the available programming blocks.",
       player,
       enemy: { ...enemyPoint, hp: Number(firstEnemy.hp || 1) },
       range: 650,
       optimalBlocks: Number(optimal[String(i)] || optimal[i] || 8),
-      allowWhile: i >= 4,
+      allowed: [
+        "angle",
+        "shoot",
+        ...(i >= 2 ? ["repeat"] : []),
+        ...(i >= 4 ? ["while", "true"] : []),
+        ...(i >= 5 ? ["move"] : []),
+        ...(i >= 6 ? ["render"] : []),
+      ],
       movingEnemy,
       enemySpeed: 1.4,
       renderAngle: 0,
+      startAngle: 0,
       enemyPath: movingEnemy ? [enemyPoint, pathEnd] : undefined,
       customObstacles: raw.obstacles || [],
     };
@@ -86,16 +97,133 @@ export default function ShooterGame() {
 
 
   const defaultLevels = {
-    1: { player: { x: 80, y: 320 }, enemy: { x: 520, y: 220, hp: 2 }, range: 650, optimalBlocks: 3 },
-    2: { player: { x: 80, y: 350 }, enemy: { x: 540, y: 120, hp: 3 }, range: 650, optimalBlocks: 4 },
-    3: { player: { x: 90, y: 380 }, enemy: { x: 560, y: 80, hp: 4 }, range: 650, optimalBlocks: 5 },
-    4: { player: { x: 90, y: 340 }, enemy: { x: 560, y: 160, hp: 4 }, range: 620, optimalBlocks: 5, allowWhile: true },
-    5: { player: { x: 80, y: 350 }, enemy: { x: 410, y: 350, hp: 4 }, range: 260, optimalBlocks: 7, allowWhile: true, movingEnemy: true, enemySpeed: 1.8, renderAngle: 0, enemyPath: [{ x: 410, y: 350 }, { x: 600, y: 350 }] },
-    6: { player: { x: 90, y: 370 }, enemy: { x: 380, y: 235, hp: 5 }, range: 240, optimalBlocks: 8, allowWhile: true, movingEnemy: true, enemySpeed: 1.7, renderAngle: 25, enemyPath: [{ x: 380, y: 235 }, { x: 561, y: 150 }] },
-    7: { player: { x: 70, y: 340 }, enemy: { x: 247, y: 163, hp: 5 }, range: 230, optimalBlocks: 9, allowWhile: true, movingEnemy: true, enemySpeed: 1.6, renderAngle: 45, enemyPath: [{ x: 247, y: 163 }, { x: 360, y: 50 }] },
-    8: { player: { x: 80, y: 390 }, enemy: { x: 326, y: 218, hp: 6 }, range: 220, optimalBlocks: 11, allowWhile: true, movingEnemy: true, enemySpeed: 1.25, renderAngle: 35, enemyPath: [{ x: 326, y: 218 }, { x: 539, y: 69 }], enemyShooter: true, enemyFireEvery: 1, enemyShotRange: 520, enemyDangerPoint: { x: 80, y: 390 } },
-    9: { player: { x: 70, y: 320 }, enemy: { x: 398, y: 232, hp: 6 }, range: 210, optimalBlocks: 12, allowWhile: true, movingEnemy: true, enemySpeed: 1.15, renderAngle: 15, enemyPath: [{ x: 398, y: 232 }, { x: 621, y: 172 }], enemyShooter: true, enemyFireEvery: 1, enemyShotRange: 560, enemyDangerPoint: { x: 70, y: 320 } },
-    10: { player: { x: 70, y: 380 }, enemy: { x: 356, y: 215, hp: 7 }, range: 200, optimalBlocks: 13, allowWhile: true, movingEnemy: true, enemySpeed: 1.05, renderAngle: 30, enemyPath: [{ x: 356, y: 215 }, { x: 572, y: 90 }], enemyShooter: true, enemyFireEvery: 1, enemyShotRange: 580, enemyDangerPoint: { x: 70, y: 380 } },
+    1: {
+      title: "Level 1 - First Shot",
+      goal: "Learn sequencing: set the correct angle, then shoot once.",
+      player: { x: 100, y: 350 },
+      enemy: { x: 300, y: 150, hp: 1 },
+      range: 650,
+      optimalBlocks: 2,
+      allowed: ["angle", "shoot"],
+      startAngle: 0,
+      aimAngle: 45,
+    },
+    2: {
+      title: "Level 2 - Repeat Fire",
+      goal: "The enemy needs 3 hits. Use Repeat instead of writing Shoot three times.",
+      player: { x: 100, y: 350 },
+      enemy: { x: 300, y: 150, hp: 3 },
+      range: 650,
+      optimalBlocks: 3,
+      allowed: ["angle", "shoot", "repeat"],
+      startAngle: 0,
+      aimAngle: 45,
+    },
+    3: {
+      title: "Level 3 - Angle Challenge",
+      goal: "Use a different angle parameter and combine it with Repeat.",
+      player: { x: 90, y: 360 },
+      enemy: { x: 390, y: 187, hp: 4 },
+      range: 650,
+      optimalBlocks: 3,
+      allowed: ["angle", "shoot", "repeat"],
+      startAngle: 0,
+      aimAngle: 30,
+    },
+    4: {
+      title: "Level 4 - While True",
+      goal: "Use While True to keep firing until the mission is completed.",
+      player: { x: 80, y: 350 },
+      enemy: { x: 420, y: 259, hp: 8 },
+      range: 650,
+      optimalBlocks: 4,
+      allowed: ["angle", "shoot", "while", "true"],
+      startAngle: 0,
+      aimAngle: 15,
+    },
+    5: {
+      title: "Level 5 - Get in Range",
+      goal: "The target is outside your weapon range. Move closer before attacking.",
+      player: { x: 80, y: 350 },
+      enemy: { x: 360, y: 350, hp: 2 },
+      range: 220,
+      optimalBlocks: 4,
+      allowed: ["angle", "shoot", "repeat", "while", "true", "move"],
+      startAngle: 45,
+      aimAngle: 0,
+    },
+    6: {
+      title: "Level 6 - Scan the Target",
+      goal: "Use Render Ray as a sensor to measure a target that is outside the normal range.",
+      player: { x: 80, y: 350 },
+      enemy: { x: 340, y: 200, hp: 3 },
+      range: 180,
+      optimalBlocks: 4,
+      allowed: ["angle", "shoot", "repeat", "while", "true", "move", "render"],
+      startAngle: 0,
+      aimAngle: 30,
+      renderAngle: 30,
+    },
+    7: {
+      title: "Level 7 - Sensor Loop",
+      goal: "Combine sensing with While True: scan, aim, then keep firing until the target is defeated.",
+      player: { x: 80, y: 350 },
+      enemy: { x: 340, y: 200, hp: 6 },
+      range: 180,
+      optimalBlocks: 5,
+      allowed: ["angle", "shoot", "while", "true", "move", "render"],
+      startAngle: 0,
+      aimAngle: 30,
+      renderAngle: 30,
+    },
+    8: {
+      title: "Level 8 - Dodge First",
+      goal: "The enemy shoots back. Move out of the red danger lane, then scan, aim and attack.",
+      player: { x: 80, y: 350 },
+      enemy: { x: 340, y: 120, hp: 4 },
+      range: 170,
+      optimalBlocks: 5,
+      allowed: ["angle", "shoot", "repeat", "while", "true", "move", "render"],
+      startAngle: 0,
+      aimAngle: 30,
+      renderAngle: 30,
+      enemyShooter: true,
+      enemyFireEvery: 1,
+      enemyShotRange: 520,
+      enemyDangerPoint: { x: 80, y: 350 },
+    },
+    9: {
+      title: "Level 9 - Reactive Loop",
+      goal: "Dodge first, sense the target, aim, and use While True while the enemy keeps firing.",
+      player: { x: 80, y: 250 },
+      enemy: { x: 360, y: 199, hp: 7 },
+      range: 180,
+      optimalBlocks: 6,
+      allowed: ["angle", "shoot", "while", "true", "move", "render"],
+      startAngle: 0,
+      aimAngle: 25,
+      renderAngle: 25,
+      enemyShooter: true,
+      enemyFireEvery: 1,
+      enemyShotRange: 550,
+      enemyDangerPoint: { x: 80, y: 250 },
+    },
+    10: {
+      title: "Level 10 - Final Mission",
+      goal: "Final challenge: dodge, scan, aim and use efficient repetition to defeat the enemy.",
+      player: { x: 80, y: 300 },
+      enemy: { x: 360, y: 184, hp: 8 },
+      range: 170,
+      optimalBlocks: 5,
+      allowed: ["angle", "shoot", "repeat", "while", "true", "move", "render"],
+      startAngle: 0,
+      aimAngle: 35,
+      renderAngle: 35,
+      enemyShooter: true,
+      enemyFireEvery: 1,
+      enemyShotRange: 580,
+      enemyDangerPoint: { x: 80, y: 300 },
+    },
   };
 
   const activeLevels = customLevels || defaultLevels;
@@ -149,20 +277,38 @@ export default function ShooterGame() {
     1: {
       key: "shooter-basic-blocks",
       icon: "🎯",
-      title: "Angle and Shoot",
-      text: "Set Angle chooses where the shooter aims. Shoot fires one bullet toward that angle."
+      title: "Sequence: Aim then Shoot",
+      text: "Set Angle changes the direction of the weapon. Shoot fires one bullet. The order of these commands matters."
+    },
+    2: {
+      key: "shooter-repeat",
+      icon: "🔁",
+      title: "Repeat",
+      text: "Repeat runs the blocks inside it a fixed number of times. Use it when you already know how many shots or moves you need."
     },
     4: {
       key: "shooter-while-true",
       icon: "♾️",
       title: "While True",
-      text: "While True keeps running the blocks inside it until the program stops or the goal is completed. Use it carefully with the Stop button."
+      text: "While True keeps executing its body until the mission ends or you press Stop. Unlike Repeat, you do not choose a fixed number of iterations."
     },
     5: {
-      key: "shooter-render-move",
+      key: "shooter-move",
+      icon: "🚶",
+      title: "Move",
+      text: "Move changes the player's position. Position can affect both shooting range and whether enemy fire can hit you."
+    },
+    6: {
+      key: "shooter-render",
       icon: "📡",
-      title: "Render Ray and Move",
-      text: "Render Ray scans a chosen angle and locks the enemy distance for better shots. Move changes your position so you can dodge and get closer."
+      title: "Render Ray Sensor",
+      text: "Render Ray scans in a chosen direction and measures the target range. It is a sensor: it does not aim the weapon for you."
+    },
+    8: {
+      key: "shooter-dodge",
+      icon: "⚠️",
+      title: "Reactive Behaviour",
+      text: "The enemy can now shoot back. Move out of the red danger lane first, then scan, aim and attack. The challenge is your program logic, not timing a moving target."
     }
   };
 
@@ -202,31 +348,27 @@ export default function ShooterGame() {
     setBlockIntro(availableExplanations);
   };
 
-  const defaultAimAngle = currentLevel.renderAngle ?? currentAngle ?? 45;
+  const defaultAimAngle = currentLevel.aimAngle ?? 45;
 
-  const paletteBlocks = [
+  const allPaletteBlocks = [
     { type: "angle", label: "Set Angle", symbol: "📐", angle: defaultAimAngle },
     { type: "shoot", label: "Shoot", symbol: "💥" },
     { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, body: [] },
-    ...(level >= 4
-      ? [
-          { type: "while", label: "While", symbol: "♾️", condition: null, body: [] },
-          { type: "true", label: "True", symbol: "✅" },
-        ]
-      : []),
-    ...(level >= 5
-      ? [
-          { type: "render", label: "Render Ray", symbol: "📡", angle: defaultAimAngle },
-          { type: "move", label: "Move", symbol: "🚶", direction: "right" },
-        ]
-      : []),
+    { type: "while", label: "While", symbol: "♾️", condition: null, body: [] },
+    { type: "true", label: "True", symbol: "✅" },
+    { type: "move", label: "Move", symbol: "🚶", direction: "right" },
+    { type: "render", label: "Render Ray", symbol: "📡", angle: currentLevel.renderAngle ?? defaultAimAngle },
   ];
+
+  const paletteBlocks = allPaletteBlocks.filter((block) =>
+    (currentLevel.allowed || ["angle", "shoot"]).includes(block.type)
+  );
 
   const resetLevelState = (targetLevel) => {
     const next = activeLevels[targetLevel];
     setProgram([]);
     setEnemyHp(next.enemy.hp);
-    const startAngle = next.renderAngle ?? 45;
+    const startAngle = next.startAngle ?? 0;
     setCurrentAngle(startAngle);
     setBullet(null);
     setEnemyBullet(null);
@@ -329,14 +471,18 @@ export default function ShooterGame() {
     return insertBlockInContainer(withoutDragged, containerId, draggedBlock);
   };
 
-  const updateLoopTimes = (blocks, blockId, value) =>
+  const updateLoopTimes = (blocks, blockId, value, clamp = false) =>
     blocks.map((block) => {
       if (block.id === blockId) {
-        return { ...block, times: Math.max(Number(value), 1) };
+        if (!clamp) return { ...block, times: value };
+
+        const parsed = Number(value);
+        const safeValue = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+        return { ...block, times: Math.min(Math.max(safeValue, 1), 50) };
       }
 
       if (block.type === "repeat" || block.type === "while") {
-        return { ...block, body: updateLoopTimes(block.body, blockId, value) };
+        return { ...block, body: updateLoopTimes(block.body, blockId, value, clamp) };
       }
 
       return block;
@@ -355,14 +501,18 @@ export default function ShooterGame() {
       return block;
     });
 
-  const updateBlockAngle = (blocks, blockId, angle) =>
+  const updateBlockAngle = (blocks, blockId, angle, clamp = false) =>
     blocks.map((block) => {
       if (block.id === blockId) {
-        return { ...block, angle: Number(angle) };
+        if (!clamp) return { ...block, angle };
+
+        const parsed = Number(angle);
+        const safeValue = Number.isFinite(parsed) ? parsed : 0;
+        return { ...block, angle: Math.min(Math.max(safeValue, -360), 360) };
       }
 
       if (block.type === "repeat" || block.type === "while") {
-        return { ...block, body: updateBlockAngle(block.body, blockId, angle) };
+        return { ...block, body: updateBlockAngle(block.body, blockId, angle, clamp) };
       }
 
       return block;
@@ -452,7 +602,7 @@ export default function ShooterGame() {
 
     const expandBlock = (block) => {
       if (block.type === "repeat") {
-        for (let i = 0; i < block.times; i++) {
+        for (let i = 0; i < Number(block.times || 1); i++) {
           block.body.forEach(expandBlock);
         }
         return;
@@ -547,7 +697,7 @@ export default function ShooterGame() {
     setRunning(true);
     setMessage("▶️ Running shooter program...");
 
-    let angle = currentLevel.renderAngle ?? 45;
+    let angle = currentLevel.startAngle ?? 0;
     let hp = currentLevel.enemy.hp;
     let player = { ...currentLevel.player };
     let enemy = { ...currentLevel.enemy };
@@ -597,20 +747,19 @@ export default function ShooterGame() {
       }
 
       if (block.type === "render") {
-        angle = Number(block.angle ?? angle);
-        setCurrentAngle(angle);
-        renderState = { active: true, angle, lockedRange: null };
+        const scanAngle = Number(block.angle ?? currentLevel.renderAngle ?? 0);
+        renderState = { active: true, angle: scanAngle, lockedRange: null };
         const renderedRange = updateRenderSensor(player, enemy, renderState);
         if (renderedRange !== null) shotRange = renderedRange;
         setMessage(
           renderState.lockedRange !== null
-            ? `📡 Render locked at ${angle}°. Shot range fixed to ${renderState.lockedRange}px.`
-            : `📡 Render ray enabled at ${angle}°. Waiting to lock target on that ray.`
+            ? `📡 Render locked at ${scanAngle}°. Sensor range fixed to ${renderState.lockedRange}px. Now aim separately.`
+            : `📡 Render ray enabled at ${scanAngle}°. Waiting to detect the target.`
         );
       }
 
       if (block.type === "angle") {
-        angle = block.angle;
+        angle = Number(block.angle ?? 0);
         setCurrentAngle(angle);
       }
 
@@ -642,7 +791,7 @@ export default function ShooterGame() {
           setEnemyHp(hp);
 
           if (hp <= 0) {
-            const score = calculateScore(expanded.length);
+            const score = calculateScore();
             unlockNextLevel();
             setMessage(`🎯 Target defeated! Score: ${score}`);
             await saveProgress("completed", score, expanded.length);
@@ -691,7 +840,7 @@ export default function ShooterGame() {
   };
 
   const getMoveDelta = (direction) => {
-    const step = 45;
+    const step = 80;
 
     switch (direction) {
       case "left":
@@ -901,10 +1050,12 @@ export default function ShooterGame() {
     return { hit: false, enemy, pathIndex, direction, shotRange };
   };
 
-  const calculateScore = (expandedCommandsUsed) => {
-    const penalty = Math.max(expandedCommandsUsed - currentLevel.optimalBlocks, 0) * 5;
-    return Math.max(100 - penalty, 10);
-  };
+  const calculateScore = () =>
+    calculateEfficiencyScore({
+      completed: true,
+      sourceBlocks: countSourceBlocks(program),
+      optimalBlocks: currentLevel.optimalBlocks,
+    });
 
   const unlockNextLevel = () => {
     // All levels are always available.
@@ -936,7 +1087,7 @@ export default function ShooterGame() {
           level,
           title: customGameTitle || "Target Shooter",
           blocks: program,
-          blocksUsed: program.length,
+          blocksUsed: countSourceBlocks(program),
           optimalBlocks: currentLevel.optimalBlocks,
           currentPosition: playerPos,
           collected: Math.max(currentLevel.enemy.hp - enemyHp, 0),
@@ -949,7 +1100,7 @@ export default function ShooterGame() {
             enemyPos,
             playerPos,
             movingEnemy: currentLevel.movingEnemy,
-            allowWhile: currentLevel.allowWhile,
+            allowWhile: (currentLevel.allowed || []).includes("while"),
             renderAngle: currentLevel.renderAngle,
             renderBeam,
           },
@@ -991,7 +1142,7 @@ export default function ShooterGame() {
       level,
       status,
       score,
-      commandsUsed: program.length,
+      commandsUsed: countSourceBlocks(program),
       expandedCommandsUsed,
       completedAt: Date.now(),
     });
@@ -1003,7 +1154,7 @@ export default function ShooterGame() {
     return <div style={styles.page}>Loading game...</div>;
   }
 
-  const playerHearts = currentLevel.enemyShooter ? "♥♥♥" : "♥♥♥";
+  const playerHearts = currentLevel.enemyShooter ? "♥" : "SAFE";
   const enemyHearts = "♥".repeat(Math.max(enemyHp, 0)) + "♡".repeat(Math.max(currentLevel.enemy.hp - enemyHp, 0));
   const renderStatusText = renderBeam
     ? renderBeam.locked
@@ -1018,7 +1169,7 @@ export default function ShooterGame() {
       <div style={styles.page}>
         <div style={styles.header}>
           <h1>{customGameTitle || "Target Shooter"} 🎯</h1>
-          <p>Program your shooter, scan with Render Ray, dodge enemy fire, and destroy the moving robot.</p>
+          <p>Program your shooter, scan with Render Ray, dodge enemy fire, and destroy the robot.</p>
           <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "rgba(219,234,254,.16)", color: "#bfdbfe", fontWeight: "bold", cursor: "pointer" }}>
             Show block explanations again
           </button>
@@ -1163,6 +1314,8 @@ export default function ShooterGame() {
 
             <div style={styles.infoBox}>
                 <div style={styles.hudTitle}>MISSION HUD</div>
+                <div style={styles.missionTitle}>{currentLevel.title}</div>
+                <div style={styles.missionGoal}>{currentLevel.goal}</div>
                 <div style={styles.hudRow}>
                   <span>Player</span>
                   <strong style={styles.playerHearts}>{playerHearts}</strong>
@@ -1200,7 +1353,7 @@ export default function ShooterGame() {
             <h2>Block Palette</h2>
 
             <div style={styles.angleBox}>
-              <p style={styles.smallHelp}>For moving enemies, drag “Render Ray” and type the angle. In the last levels, move first to dodge the enemy shot.</p>
+              <p style={styles.smallHelp}>Render Ray is a sensor. It measures target range, but Set Angle still controls your weapon. In combat levels, move out of the red lane first.</p>
             </div>
 
             <div style={styles.paletteList}>
@@ -1348,9 +1501,13 @@ function ProgramBlock({ block, setProgram, updateLoopTimes, updateMoveDirection,
     <input
       type="number"
       min="1"
-      value={block.times}
+      max="50"
+      value={block.times ?? ""}
       onChange={(e) =>
         setProgram((prev) => updateLoopTimes(prev, block.id, e.target.value))
+      }
+      onBlur={(e) =>
+        setProgram((prev) => updateLoopTimes(prev, block.id, e.target.value, true))
       }
       style={styles.repeatInputInline}
     />{" "}
@@ -1431,11 +1588,16 @@ function ProgramBlock({ block, setProgram, updateLoopTimes, updateMoveDirection,
         {block.symbol} {block.label}{" "}
         <input
           type="number"
-          value={block.angle ?? 45}
+          min="-360"
+          max="360"
+          value={block.angle ?? ""}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           onChange={(e) =>
             setProgram((prev) => updateBlockAngle(prev, block.id, e.target.value))
+          }
+          onBlur={(e) =>
+            setProgram((prev) => updateBlockAngle(prev, block.id, e.target.value, true))
           }
           style={styles.angleInputInline}
         />
@@ -1562,6 +1724,8 @@ enemy: {
   pathPoint: { position: "absolute", width: "18px", height: "18px", borderRadius: "50%", background: "rgba(124,58,237,.95)", color: "white", fontSize: "10px", fontWeight: "900", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2, boxShadow: "0 0 14px rgba(168,85,247,.65)", border: "1px solid rgba(255,255,255,.55)" },
   infoBox: { margin: "16px auto 0", maxWidth: "650px", background: "rgba(2,6,23,.74)", color: "#e5e7eb", padding: "14px", borderRadius: "18px", fontSize: "13px", border: "1px solid rgba(56,189,248,.35)", boxShadow: "0 12px 30px rgba(0,0,0,.28)", backdropFilter: "blur(10px)" },
   hudTitle: { fontSize: "12px", fontWeight: "900", letterSpacing: "1.5px", color: "#67e8f9", marginBottom: "8px" },
+  missionTitle: { color: "white", fontSize: "15px", fontWeight: "900", marginBottom: "4px" },
+  missionGoal: { color: "#cbd5e1", fontSize: "12px", lineHeight: 1.45, marginBottom: "10px" },
   hudRow: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "5px 0", borderBottom: "1px solid rgba(148,163,184,.18)" },
   playerHearts: { color: "#22d3ee", letterSpacing: "2px" },
   enemyHearts: { color: "#fb7185", letterSpacing: "2px" },

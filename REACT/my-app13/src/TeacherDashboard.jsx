@@ -271,20 +271,15 @@ export default function TeacherDashboard() {
   };
 
   const unassignTask = async (taskId, taskTitle) => {
-    const confirmUnassign = window.confirm(
-      `Unassign "${taskTitle}"? This activity will disappear from the students of this class.`
+    const shouldDelete = window.confirm(
+      `Unassign "${taskTitle || "this activity"}"? It will disappear from the students' activity list.`
     );
 
-    if (!confirmUnassign) return;
+    if (!shouldDelete) return;
 
-    try {
-      await deleteDoc(doc(db, "tasks", taskId));
-      setTasks((prev) => prev.filter((task) => task.id !== taskId));
-      setStatus("✅ Activity unassigned and removed from students.");
-    } catch (error) {
-      console.error("Unassign activity error:", error);
-      setStatus("❌ Could not unassign this activity. Try again.");
-    }
+    await deleteDoc(doc(db, "tasks", taskId));
+    setStatus("✅ Activity unassigned and removed from students.");
+    loadTasks(teacherId);
   };
 
   const handleLogout = async () => {
@@ -511,7 +506,7 @@ export default function TeacherDashboard() {
                     </div>
 
                     <button
-                      style={styles.smallDangerBtn}
+                      style={styles.unassignSmallBtn}
                       onClick={() => unassignTask(task.id, task.title)}
                     >
                       Unassign
@@ -579,7 +574,7 @@ export default function TeacherDashboard() {
                   </div>
 
                   <button
-                    style={styles.dangerBtn}
+                    style={styles.unassignBtn}
                     onClick={() => unassignTask(task.id, task.title)}
                   >
                     Unassign Activity
@@ -783,6 +778,9 @@ const styles = {
     borderRadius: "14px",
     alignItems: "center",
   },
+  recentContent: {
+    flex: 1,
+  },
   recentIcon: {
     width: "42px",
     height: "42px",
@@ -793,10 +791,6 @@ const styles = {
     justifyContent: "center",
     fontSize: "22px",
     flexShrink: 0,
-  },
-  recentContent: {
-    flex: 1,
-    minWidth: 0,
   },
   recentText: {
     margin: "4px 0",
@@ -862,25 +856,25 @@ const styles = {
     borderTop: "1px solid #e5e7eb",
     color: "#6b7280",
   },
-  dangerBtn: {
+  unassignBtn: {
     width: "100%",
-    marginTop: "14px",
+    marginTop: "16px",
     background: "#fee2e2",
     color: "#991b1b",
-    border: "1px solid #fecaca",
-    padding: "11px 14px",
+    border: "none",
+    padding: "10px 12px",
     borderRadius: "10px",
     cursor: "pointer",
     fontWeight: "bold",
   },
-  smallDangerBtn: {
+  unassignSmallBtn: {
     background: "#fee2e2",
     color: "#991b1b",
-    border: "1px solid #fecaca",
+    border: "none",
     padding: "8px 10px",
     borderRadius: "9px",
     cursor: "pointer",
     fontWeight: "bold",
-    flexShrink: 0,
+    whiteSpace: "nowrap",
   },
 };

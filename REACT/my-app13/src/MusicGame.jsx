@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { auth, db } from "./firebase";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { calculateEfficiencyScore, countSourceBlocks } from "./scoring";
 import {
   DndContext,
   DragOverlay,
@@ -13,6 +14,19 @@ import {
 } from "@dnd-kit/core";
 
 const REST = "REST";
+
+// Audio timing.
+// If the piano feels late, lower PIANO_START_DELAY_MS.
+// 0 = no artificial delay. If the MP3 itself has a tiny silent beginning,
+// increase PIANO_AUDIO_TRIM_SECONDS a little (for example 0.02 -> 0.05).
+const PIANO_START_DELAY_MS = 500;
+const PIANO_AUDIO_TRIM_SECONDS = 0.03;
+
+// Violin audio timing.
+// Change only these three values if you want to tune the violin samples.
+const VIOLIN_START_DELAY_MS = 0;
+const VIOLIN_AUDIO_TRIM_SECONDS = 0.05;
+const VIOLIN_DURATION_MS = 1000;
 
 export default function MusicGame() {
   const [level, setLevel] = useState(1);
@@ -44,62 +58,150 @@ export default function MusicGame() {
   const [loadingCustomGame, setLoadingCustomGame] = useState(true);
 
   const defaultTargets = {
-    1: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
-    2: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
-    3: { piano: ["C", "C", "G", "G", "A", "A", "G"], violin: [] },
-    4: {
+    // Level 1: sequence / order
+    1: {
+      piano: ["C", "D", "E"],
+      violin: [],
+    },
+
+    // Level 2: first Repeat
+    2: {
+      piano: ["C", "C", "C", "C"],
+      violin: [],
+    },
+
+    // Level 3: first reusable Function / motif
+    3: {
       piano: [
-        "C",
-        "C",
+        "C", "D", "E",
         "G",
-        "G",
-        "A",
-        "A",
-        "G",
-        REST,
-        "F",
-        "F",
-        "E",
-        "E",
+        "C", "D", "E",
         "D",
-        "D",
-        "C",
+        "C", "D", "E",
       ],
       violin: [],
     },
-    5: { piano: ["C", "D", "E", "D", "B"], violin: [] },
+
+    // Level 4: real, public-domain melody fragment:
+    // "Mary Had a Little Lamb" (simplified, with rests between phrases).
+    4: {
+      piano: [
+        "E", "D", "C", "D",
+        "E", "E", "E", REST,
+        "D", "D", "D", REST,
+        "E", "G", "G",
+      ],
+      violin: [],
+    },
+
+    // Level 5: reuse one motif in different places.
+    5: {
+      piano: [
+        "C", "D", "E",
+        REST,
+        "C", "D", "E",
+        "G",
+        "C", "D", "E",
+        REST,
+        "C", "D", "E",
+      ],
+      violin: [],
+    },
+
+    // Level 6: first two-track program.
     6: {
-      piano: ["E", "D", "C", "D", "E"],
-      violin: ["C", REST, "D", REST, "E"],
-    },
-    7: {
       piano: ["C", "D", "E", "F"],
-      violin: ["F", "E", "D", "C"],
+      violin: ["G", "F", "E", "D"],
     },
+
+    // Level 7: synchronization with rests.
+    7: {
+      piano: ["C", REST, "E", REST, "G"],
+      violin: [REST, "D", REST, "F", REST],
+    },
+
+    // Level 8: two independent repeating patterns.
     8: {
-      piano: ["F", "E", REST, "D", "C"],
-      violin: ["C", REST, "D", REST, "E", "F"],
+      piano: ["C", "E", "C", "E", "C", "E"],
+      violin: ["G", "D", "G", "D", "G", "D"],
     },
+
+    // Level 9: combine Function + Repeat + two instruments.
     9: {
-      piano: ["C", "E", "G", REST, "F", "D", "C"],
-      violin: ["G", "E", "C", REST, "D", "F", "G"],
+      piano: [
+        "C", "D", "E", REST,
+        "C", "D", "E", REST,
+        "C", "D", "E", REST,
+        "C", "D", "E",
+      ],
+      violin: [
+        "G", REST, "G", REST, "G", REST, "G",
+      ],
     },
+
+    // Level 10: Beethoven - Ode to Joy, opening phrase.
+    // E E F G | G F E D | C C D E | E D D
     10: {
       piano: [
-        "C",
-        "D",
-        "E",
-        "F",
-        REST,
-        "G",
-        "A",
-        "G",
-        "F",
-        "E",
-        "D",
-        "C",
+        "E", "E", "F", "G",
+        "G", "F", "E", "D",
+        "C", "C", "D", "E",
+        "E", "D", "D",
       ],
-      violin: ["C", REST, "E", REST, "G", REST, "B", "A", "G", "E", "C"],
+      violin: [],
+    },
+  };
+
+  const levelInfo = {
+    1: {
+      title: "First Notes",
+      goal: "Learn sequencing: play C, then D, then E in the correct order.",
+      concept: "Sequence",
+    },
+    2: {
+      title: "Repeat the Beat",
+      goal: "Play C four times. Use Repeat instead of placing four identical Note blocks.",
+      concept: "Repeat",
+    },
+    3: {
+      title: "Build a Motif",
+      goal: "Create C-D-E as one Function and reuse the same motif three times between different notes.",
+      concept: "Function",
+    },
+    4: {
+      title: "Mary Had a Little Lamb",
+      goal: "Program a simplified phrase from the real traditional song and use Rest to separate musical phrases.",
+      concept: "Rest + melody",
+    },
+    5: {
+      title: "Reuse a Musical Idea",
+      goal: "Reuse the same C-D-E Function four times, separated by different notes and rests.",
+      concept: "Function reuse",
+    },
+    6: {
+      title: "Piano Meets Violin",
+      goal: "Program two tracks that play at the same time: one rising, one falling.",
+      concept: "Parallel tracks",
+    },
+    7: {
+      title: "Musical Conversation",
+      goal: "Use Rest so piano and violin answer each other instead of playing every beat together.",
+      concept: "Synchronization",
+    },
+    8: {
+      title: "Repeating Duet",
+      goal: "Create a repeating two-note pattern independently on both instruments.",
+      concept: "Parallel Repeat",
+    },
+    9: {
+      title: "Motif and Accompaniment",
+      goal: "Put a Function inside Repeat on the piano while the violin plays a separate repeating accompaniment.",
+      concept: "Composition",
+    },
+    10: {
+      title: "Ode to Joy",
+      goal: "Final challenge: program the opening phrase of Beethoven's Ode to Joy.",
+      concept: "Real melody",
     },
   };
 
@@ -110,10 +212,10 @@ export default function MusicGame() {
 
   const blockExplanations = {
     1: {
-      key: "music-note-rest",
+      key: "music-note",
       icon: "🎵",
-      title: "Note and Rest Blocks",
-      text: "Note plays the selected note. Rest adds a silent pause, which helps you match melodies that include gaps."
+      title: "Note Block",
+      text: "Note plays the selected musical note. The order of Note blocks creates the melody."
     },
     2: {
       key: "music-repeat",
@@ -126,6 +228,12 @@ export default function MusicGame() {
       icon: "🧩",
       title: "Function",
       text: "A Function is a small melody you build once and then reuse with the Function block in your program."
+    },
+    4: {
+      key: "music-rest",
+      icon: "⏸",
+      title: "Rest",
+      text: "Rest creates one silent beat. It lets you separate musical phrases and synchronize instruments."
     },
     6: {
       key: "music-violin",
@@ -227,16 +335,16 @@ export default function MusicGame() {
   }, [taskId, customGameIdFromUrl]);
 
   const notesByLevel = {
-    1: ["C", "G", "A"],
-    2: ["C", "G", "A"],
-    3: ["C", "G", "A"],
-    4: ["C", "D", "E", "F", "G", "A", "B"],
-    5: ["C", "D", "E", "F", "G", "A", "B"],
-    6: ["C", "D", "E", "F", "G", "A", "B"],
-    7: ["C", "D", "E", "F", "G", "A", "B"],
-    8: ["C", "D", "E", "F", "G", "A", "B"],
-    9: ["C", "D", "E", "F", "G", "A", "B"],
-    10: ["C", "D", "E", "F", "G", "A", "B"],
+    1: ["C", "D", "E"],
+    2: ["C", "D", "E"],
+    3: ["C", "D", "E"],
+    4: ["C", "D", "E", "G"],
+    5: ["C", "D", "E", "G"],
+    6: ["C", "D", "E", "F", "G"],
+    7: ["C", "D", "E", "F", "G"],
+    8: ["C", "D", "E", "F", "G"],
+    9: ["C", "D", "E", "F", "G"],
+    10: ["C", "D", "E", "F", "G"],
   };
 
   const notes = customTargets ? ["C", "D", "E", "F", "G", "A", "B"] : notesByLevel[level];
@@ -251,6 +359,7 @@ export default function MusicGame() {
   const availableBlocks = paletteBlocks.filter((block) => {
     if (block.type === "repeat" && level < 2) return false;
     if (block.type === "function" && level < 3) return false;
+    if (block.type === "rest" && level < 4) return false;
     return true;
   });
 
@@ -289,8 +398,7 @@ export default function MusicGame() {
       return {
         ...block,
         id: crypto.randomUUID(),
-        notes: [...functionBlocks],
-        label: `Call Function (${functionBlocks.join(" ") || "empty"})`,
+        label: "Call Function",
       };
     }
 
@@ -385,19 +493,20 @@ export default function MusicGame() {
     return insertBlockInContainer(withoutDragged, containerId, draggedBlock);
   };
 
-  const updateRepeatTimes = (blocks, blockId, value) => {
+  const updateRepeatTimes = (blocks, blockId, value, clamp = false) => {
     return blocks.map((block) => {
       if (block.id === blockId) {
-        return {
-          ...block,
-          times: Math.max(Number(value), 1),
-        };
+        if (!clamp) return { ...block, times: value };
+
+        const parsed = Number(value);
+        const safeValue = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+        return { ...block, times: Math.min(Math.max(safeValue, 1), 50) };
       }
 
       if (block.type === "repeat") {
         return {
           ...block,
-          body: updateRepeatTimes(block.body, blockId, value),
+          body: updateRepeatTimes(block.body, blockId, value, clamp),
         };
       }
 
@@ -506,6 +615,12 @@ export default function MusicGame() {
 
   const addNoteToFunction = (note) => {
     if (running) return;
+
+    if (functionBlocks.length >= 6) {
+      setMessage("⚠️ Keep the Function short: maximum 6 notes.");
+      return;
+    }
+
     setFunctionBlocks([...functionBlocks, note]);
     setMessage("");
   };
@@ -538,18 +653,34 @@ export default function MusicGame() {
     if (note === REST || !note) return;
 
     const audio = new Audio(`/sounds/${instrument}-${note.toLowerCase()}.mp3`);
-    audio.currentTime = 0;
 
     if (instrument === "piano") {
-      await wait(80);
+      if (PIANO_START_DELAY_MS > 0) {
+        await wait(PIANO_START_DELAY_MS);
+      }
+
+      audio.currentTime = PIANO_AUDIO_TRIM_SECONDS;
+    }
+
+    if (instrument === "violin") {
+      if (VIOLIN_START_DELAY_MS > 0) {
+        await wait(VIOLIN_START_DELAY_MS);
+      }
+
+      audio.currentTime = VIOLIN_AUDIO_TRIM_SECONDS;
     }
 
     await audio.play();
 
+    const duration =
+      instrument === "violin"
+        ? VIOLIN_DURATION_MS
+        : 700;
+
     setTimeout(() => {
       audio.pause();
       audio.currentTime = 0;
-    }, 700);
+    }, duration);
   };
 
   const expandProgram = (program) => {
@@ -559,7 +690,7 @@ export default function MusicGame() {
       if (block.type === "note") expanded.push(block.note);
       if (block.type === "rest") expanded.push(REST);
       if (block.type === "function") {
-        block.notes.forEach((n) => expanded.push(n));
+        functionBlocks.forEach((n) => expanded.push(n));
       }
 
       if (block.type === "repeat") {
@@ -642,34 +773,64 @@ export default function MusicGame() {
     setRunning(false);
   };
 
+  const getMusicSourceBlocks = () => {
+    const pianoBlocks = countSourceBlocks(programs.piano);
+    const violinBlocks = violinUnlocked ? countSourceBlocks(programs.violin) : 0;
+
+    const hasFunctionCall = (blocks = []) =>
+      blocks.some(
+        (block) =>
+          block.type === "function" ||
+          (block.type === "repeat" && hasFunctionCall(block.body || []))
+      );
+
+    const functionIsUsed =
+      hasFunctionCall(programs.piano) ||
+      (violinUnlocked && hasFunctionCall(programs.violin));
+
+    // One Function definition + the Note blocks that form its body.
+    // Call Function blocks are already counted inside the piano/violin programs.
+    const functionDefinitionBlocks = functionIsUsed
+      ? 1 + functionBlocks.length
+      : 0;
+
+    return pianoBlocks + violinBlocks + functionDefinitionBlocks;
+  };
+
   const calculateScore = () => {
     const defaultOptimalBlocks = {
-      1: 7,
-      2: 4,
-      3: 2,
-      4: 8,
-      5: 5,
+      1: 3,
+      2: 2,
+      3: 9,
+      4: 13,
+      5: 11,
       6: 8,
-      7: 8,
-      8: 9,
-      9: 10,
-      10: 14,
+      7: 10,
+      8: 6,
+      9: 12,
+      10: 15,
     };
 
     const optimalBlocks = customOptimalBlocks || defaultOptimalBlocks;
-    const totalBlocks =
-      programs.piano.length + (violinUnlocked ? programs.violin.length : 0);
+    const expectedBlocks = Number(
+      optimalBlocks[String(level)] ||
+        optimalBlocks[level] ||
+        defaultOptimalBlocks[level] ||
+        8
+    );
 
-    const expectedBlocks = Number(optimalBlocks[String(level)] || optimalBlocks[level] || defaultOptimalBlocks[level] || 8);
-    const penalty = Math.max(totalBlocks - expectedBlocks, 0) * 10;
-    return Math.max(100 - penalty, 10);
+    return calculateEfficiencyScore({
+      completed: true,
+      sourceBlocks: getMusicSourceBlocks(),
+      optimalBlocks: expectedBlocks,
+    });
   };
 
 
   const getAIHint = async () => {
     if (running || hintLoading) return;
 
-    const totalBlocks = programs.piano.length + (violinUnlocked ? programs.violin.length : 0);
+    const totalBlocks = getMusicSourceBlocks();
 
     if (totalBlocks === 0) {
       setAiHint("Βάλε πρώτα μερικά blocks στο πρόγραμμα και μετά ζήτα hint.");
@@ -685,7 +846,7 @@ export default function MusicGame() {
       setHintLoading(true);
       setAiHint("");
 
-      const defaultOptimalBlocks = { 1: 7, 2: 4, 3: 2, 4: 8, 5: 5, 6: 8, 7: 8, 8: 9, 9: 10, 10: 14 };
+      const defaultOptimalBlocks = { 1: 3, 2: 2, 3: 9, 4: 13, 5: 11, 6: 8, 7: 10, 8: 6, 9: 12, 10: 15 };
       const optimalBlocks = customOptimalBlocks || defaultOptimalBlocks;
       const expectedBlocks = Number(optimalBlocks[String(level)] || optimalBlocks[level] || defaultOptimalBlocks[level] || 8);
 
@@ -748,8 +909,7 @@ export default function MusicGame() {
       level,
       status,
       score,
-      commandsUsed:
-        programs.piano.length + (violinUnlocked ? programs.violin.length : 0),
+      commandsUsed: getMusicSourceBlocks(),
       expandedCommandsUsed,
       completedAt: Date.now(),
     });
@@ -865,6 +1025,14 @@ export default function MusicGame() {
 
         <div style={styles.layout}>
           <div style={styles.mainCard}>
+            {!customTargets && (
+              <div style={styles.lessonHeader}>
+                <div style={styles.conceptBadge}>{levelInfo[level]?.concept}</div>
+                <h2 style={styles.lessonTitle}>Level {level}: {levelInfo[level]?.title}</h2>
+                <p style={styles.lessonGoal}>{levelInfo[level]?.goal}</p>
+              </div>
+            )}
+
             <h2>Target Melody</h2>
 
             <div style={styles.targetGrid}>
@@ -924,6 +1092,9 @@ export default function MusicGame() {
             {level >= 3 && (
               <div style={styles.functionBox}>
                 <h3>Function Builder</h3>
+                <p style={styles.functionHelp}>
+                  Build one short motif here. Every Call Function block plays this same motif.
+                </p>
 
                 <div style={styles.functionButtons}>
                   {notes.map((note) => (
@@ -1248,10 +1419,16 @@ function ProgramBlock({
           <input
             type="number"
             min="1"
-            value={block.times}
+            max="50"
+            value={block.times ?? ""}
             onChange={(e) =>
               updateInstrument((prev) =>
                 updateRepeatTimes(prev, block.id, e.target.value)
+              )
+            }
+            onBlur={(e) =>
+              updateInstrument((prev) =>
+                updateRepeatTimes(prev, block.id, e.target.value, true)
               )
             }
             style={styles.repeatInputInline}
@@ -1283,7 +1460,7 @@ function ProgramBlock({
   if (block.type === "function") {
     return (
       <div ref={setBlockRefs} style={{ ...styles.functionProgramBlock, ...dragStyle }}>
-        {dragHandle} 🧩 Call Function ({block.notes.join(" ")})
+        {dragHandle} 🧩 Call Function
       </div>
     );
   }
@@ -1394,6 +1571,33 @@ const styles = {
     gridTemplateColumns: "1fr 320px 620px",
     gap: "24px",
     alignItems: "flex-start",
+  },
+  lessonHeader: {
+    marginBottom: "20px",
+    padding: "16px",
+    borderRadius: "18px",
+    background: "#f8fafc",
+    border: "1px solid #dbeafe",
+  },
+  conceptBadge: {
+    display: "inline-block",
+    padding: "6px 10px",
+    borderRadius: "999px",
+    background: "#dbeafe",
+    color: "#1e40af",
+    fontSize: "13px",
+    fontWeight: "900",
+    marginBottom: "8px",
+  },
+  lessonTitle: {
+    margin: "0 0 8px",
+    fontSize: "25px",
+  },
+  lessonGoal: {
+    margin: 0,
+    color: "#475569",
+    lineHeight: 1.5,
+    fontWeight: "600",
   },
   mainCard: {
     background: "white",
@@ -1577,6 +1781,13 @@ const styles = {
     padding: "15px",
     borderRadius: "16px",
     marginTop: "20px",
+  },
+  functionHelp: {
+    margin: "-4px 0 12px",
+    color: "#5b21b6",
+    fontSize: "13px",
+    lineHeight: 1.4,
+    fontWeight: "600",
   },
   functionButtons: {
     display: "grid",
