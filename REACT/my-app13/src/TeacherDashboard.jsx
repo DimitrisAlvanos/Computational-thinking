@@ -111,6 +111,7 @@ export default function TeacherDashboard() {
   const [tasks, setTasks] = useState([]);
   const [status, setStatus] = useState("");
   const [activityFilter, setActivityFilter] = useState("all");
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -434,30 +435,118 @@ export default function TeacherDashboard() {
         </div>
 
         <div style={styles.quickActions}>
-          <NavButton href="/teacher-classes">
-            My Classes
-          </NavButton>
-          <NavButton href="/teacher-progress">
-            Progress Reports
-          </NavButton>
-          <NavButton href="/maze-builder">
-            Create Maze Game
-          </NavButton>
-          <NavButton href="/miner-builder">
-            Create Miner Game
-          </NavButton>
-          <NavButton href="/artist-builder">
-            Create Artist Game
-          </NavButton>
-          <NavButton href="/music-builder">
-            Create Music Game
-          </NavButton>
-          <NavButton href="/shooter-builder">
-            Create Shooter Game
-          </NavButton>
-          <NavButton href="/code-quest-builder">
-            🚀 Create Code Quest
-          </NavButton>
+          <button
+            type="button"
+            style={{
+              ...styles.managementBtn,
+              ...styles.classesBtn,
+            }}
+            onClick={() =>
+              (window.location.href = "/teacher-classes")
+            }
+          >
+            <span style={styles.managementIcon}>🏫</span>
+            <span style={styles.managementCopy}>
+              <strong>My Classes</strong>
+              <small>Classes & students</small>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            style={{
+              ...styles.managementBtn,
+              ...styles.progressBtn,
+            }}
+            onClick={() =>
+              (window.location.href = "/teacher-progress")
+            }
+          >
+            <span style={styles.managementIcon}>📊</span>
+            <span style={styles.managementCopy}>
+              <strong>Progress Reports</strong>
+              <small>Student performance</small>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            style={{
+              ...styles.managementBtn,
+              ...styles.announcementsBtn,
+            }}
+            onClick={() =>
+              (window.location.href =
+                "/teacher-announcements")
+            }
+          >
+            <span style={styles.managementIcon}>📢</span>
+            <span style={styles.managementCopy}>
+              <strong>Announcements</strong>
+              <small>Message your classes</small>
+            </span>
+          </button>
+
+          <div style={styles.quickDivider} />
+
+          <div style={styles.createMenuWrap}>
+            <button
+              type="button"
+              style={styles.createGameBtn}
+              onClick={() =>
+                setCreateMenuOpen((prev) => !prev)
+              }
+            >
+              <span>➕ Create Game</span>
+              <span
+                style={{
+                  ...styles.chevron,
+                  transform: createMenuOpen
+                    ? "rotate(180deg)"
+                    : "rotate(0deg)",
+                }}
+              >
+                ▾
+              </span>
+            </button>
+
+            {createMenuOpen && (
+              <div style={styles.createDropdown}>
+                <CreateMenuItem
+                  icon="🧩"
+                  label="Maze Game"
+                  href="/maze-builder"
+                />
+                <CreateMenuItem
+                  icon="⛏️"
+                  label="Miner Game"
+                  href="/miner-builder"
+                />
+                <CreateMenuItem
+                  icon="🎨"
+                  label="Artist Game"
+                  href="/artist-builder"
+                />
+                <CreateMenuItem
+                  icon="🎵"
+                  label="Music Game"
+                  href="/music-builder"
+                />
+                <CreateMenuItem
+                  icon="🎯"
+                  label="Shooter Game"
+                  href="/shooter-builder"
+                />
+                <div style={styles.dropdownDivider} />
+                <CreateMenuItem
+                  icon="🚀"
+                  label="Code Quest"
+                  href="/code-quest-builder"
+                  featured
+                />
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -753,6 +842,31 @@ function NavButton({ href, children }) {
   );
 }
 
+function CreateMenuItem({
+  icon,
+  label,
+  href,
+  featured = false,
+}) {
+  return (
+    <button
+      type="button"
+      style={{
+        ...styles.createMenuItem,
+        ...(featured
+          ? styles.createMenuItemFeatured
+          : {}),
+      }}
+      onClick={() =>
+        (window.location.href = href)
+      }
+    >
+      <span style={styles.createMenuIcon}>{icon}</span>
+      <span>{label}</span>
+    </button>
+  );
+}
+
 function Meta({ label, value }) {
   return (
     <div style={styles.meta}>
@@ -837,9 +951,126 @@ const styles = {
   },
   quickActions: {
     display: "flex",
+    alignItems: "stretch",
     flexWrap: "wrap",
-    gap: "9px",
+    gap: "12px",
     marginTop: "15px",
+  },
+  managementBtn: {
+    minWidth: "215px",
+    display: "flex",
+    alignItems: "center",
+    gap: "11px",
+    borderRadius: "12px",
+    padding: "11px 14px",
+    cursor: "pointer",
+    textAlign: "left",
+    fontFamily: "inherit",
+    boxShadow: "0 3px 10px rgba(15,23,42,.06)",
+  },
+  classesBtn: {
+    border: "1px solid #bfdbfe",
+    background: "#eff6ff",
+    color: "#1e40af",
+  },
+  progressBtn: {
+    border: "1px solid #ddd6fe",
+    background: "#f5f3ff",
+    color: "#5b21b6",
+  },
+  announcementsBtn: {
+    border: "1px solid #fde68a",
+    background: "#fffbeb",
+    color: "#92400e",
+  },
+  managementIcon: {
+    width: "36px",
+    height: "36px",
+    display: "grid",
+    placeItems: "center",
+    flexShrink: 0,
+    borderRadius: "10px",
+    background: "rgba(255,255,255,.82)",
+    fontSize: "19px",
+  },
+  managementCopy: {
+    display: "grid",
+    gap: "2px",
+  },
+  quickDivider: {
+    width: "1px",
+    minHeight: "48px",
+    alignSelf: "center",
+    background: "#e5e7eb",
+    margin: "0 2px",
+  },
+  createMenuWrap: {
+    position: "relative",
+    minWidth: "190px",
+  },
+  createGameBtn: {
+    width: "100%",
+    minHeight: "60px",
+    height: "100%",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "12px",
+    border: "none",
+    borderRadius: "12px",
+    padding: "11px 15px",
+    background: "#111827",
+    color: "white",
+    cursor: "pointer",
+    fontWeight: "bold",
+    fontFamily: "inherit",
+    boxShadow: "0 4px 12px rgba(17,24,39,.13)",
+  },
+  chevron: {
+    display: "inline-block",
+    transition: "transform .18s ease",
+    fontSize: "15px",
+  },
+  createDropdown: {
+    position: "absolute",
+    top: "calc(100% + 8px)",
+    right: 0,
+    zIndex: 40,
+    width: "235px",
+    padding: "7px",
+    border: "1px solid #e5e7eb",
+    borderRadius: "12px",
+    background: "white",
+    boxShadow: "0 16px 34px rgba(15,23,42,.17)",
+  },
+  createMenuItem: {
+    width: "100%",
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    border: "none",
+    borderRadius: "9px",
+    padding: "10px 11px",
+    background: "transparent",
+    color: "#334155",
+    cursor: "pointer",
+    textAlign: "left",
+    fontFamily: "inherit",
+    fontWeight: "bold",
+  },
+  createMenuItemFeatured: {
+    background: "#eff6ff",
+    color: "#1e40af",
+  },
+  createMenuIcon: {
+    width: "27px",
+    textAlign: "center",
+    fontSize: "18px",
+  },
+  dropdownDivider: {
+    height: "1px",
+    background: "#e5e7eb",
+    margin: "5px 4px",
   },
   navBtn: {
     border: "none",

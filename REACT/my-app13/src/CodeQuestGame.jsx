@@ -25,6 +25,12 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_RUNTIME_STEPS = 900;
 const MAX_LOOP_ITERATIONS = 120;
 const CELL_SIZE = 54;
+const BOARD_GAP = 3;
+const BOARD_PADDING = 13;
+const PLAYER_MODEL = "/images/codequest-player.png";
+const ENEMY_MODEL = "/images/codequest-enemy.png";
+const SCAN_BEAM_IMAGE = "/images/codequest-scan-beam.png";
+const SHOT_BEAM_IMAGE = "/images/codequest-shot-beam.png";
 
 const DIRS = [
   { name: "north", dx: 0, dy: -1, symbol: "⬆️" },
@@ -891,6 +897,7 @@ export default function CodeQuestGame() {
 
   const [aimAngle, setAimAngle] = useState(0);
   const [scanBeam, setScanBeam] = useState(null);
+  const [aimBeam, setAimBeam] = useState(null);
   const [shotBeam, setShotBeam] = useState(null);
   const [variables, setVariables] = useState({
     counter: 0,
@@ -1132,6 +1139,7 @@ export default function CodeQuestGame() {
 
     setAimAngle(0);
     setScanBeam(null);
+    setAimBeam(null);
     setShotBeam(null);
 
     setVariables({
@@ -1844,6 +1852,7 @@ export default function CodeQuestGame() {
     setAimAngle(0);
     setVariables({ ...runtime.variables });
     setScanBeam(null);
+    setAimBeam(null);
     setShotBeam(null);
 
     const functionDefs = new Map();
@@ -2205,6 +2214,7 @@ export default function CodeQuestGame() {
             target.angle.toFixed(1)
           );
 
+          setAimBeam(null);
           setScanBeam({
             from: { ...runtime.position },
             to: { x: target.x, y: target.y },
@@ -2229,6 +2239,22 @@ export default function CodeQuestGame() {
           runtime.aimAngle = normalizeAngle(
             Number(raw || 0)
           );
+
+          const aimTarget = nearestEnemy(
+            runtime.position,
+            runtime.enemies
+          );
+
+          setScanBeam(null);
+
+          if (aimTarget) {
+            setAimBeam({
+              from: { ...runtime.position },
+              to: { x: aimTarget.x, y: aimTarget.y },
+            });
+          } else {
+            setAimBeam(null);
+          }
 
           setMessage(
             `🎯 Aim set to ${runtime.aimAngle.toFixed(1)}°`
@@ -2282,6 +2308,8 @@ export default function CodeQuestGame() {
             continue;
           }
 
+          setAimBeam(null);
+          setScanBeam(null);
           setShotBeam({
             from: { ...runtime.position },
             to: { x: target.x, y: target.y },
@@ -2425,7 +2453,12 @@ export default function CodeQuestGame() {
     if (hasPlayer) {
       return (
         <div className="cq-player">
-          🤖
+          <img
+            className="cq-character-img cq-player-img"
+            src={PLAYER_MODEL}
+            alt="Code Quest player robot"
+            draggable="false"
+          />
           <span>{DIRS[facing]?.symbol}</span>
         </div>
       );
@@ -2434,46 +2467,61 @@ export default function CodeQuestGame() {
     if (enemy) {
       return (
         <div className="cq-enemy">
-          👾
+          <img
+            className="cq-character-img cq-enemy-img"
+            src={ENEMY_MODEL}
+            alt="Code Quest enemy robot"
+            draggable="false"
+          />
           <span>HP {enemy.hp}</span>
         </div>
       );
     }
 
-    if (diamonds.has(key)) return "💎";
-    if (gravel.has(key)) return "🪨";
-    if (goal && goal.x === x && goal.y === y) return "🏁";
+    if (diamonds.has(key)) {
+      return <span className="cq-diamond">💎</span>;
+    }
+
+    if (gravel.has(key)) {
+      return <span className="cq-gravel">🪨</span>;
+    }
+
+    if (goal && goal.x === x && goal.y === y) {
+      return <span className="cq-goal-marker">🏁</span>;
+    }
 
     return "";
   };
 
-  const renderBeamCells = (beam) => {
-    if (!beam) return new Set();
+  const getBeamStyle = (beam) => {
+    if (!beam) return null;
 
-    const cells = new Set();
-    const steps = Math.max(
-      Math.abs(beam.to.x - beam.from.x),
-      Math.abs(beam.to.y - beam.from.y),
-      1
-    );
+    const step = CELL_SIZE + BOARD_GAP;
+    const startX =
+      BOARD_PADDING + beam.from.x * step + CELL_SIZE / 2;
+    const startY =
+      BOARD_PADDING + beam.from.y * step + CELL_SIZE / 2;
+    const endX =
+      BOARD_PADDING + beam.to.x * step + CELL_SIZE / 2;
+    const endY =
+      BOARD_PADDING + beam.to.y * step + CELL_SIZE / 2;
 
-    for (let index = 0; index <= steps; index += 1) {
-      const t = index / steps;
-      const x = Math.round(
-        beam.from.x + (beam.to.x - beam.from.x) * t
-      );
-      const y = Math.round(
-        beam.from.y + (beam.to.y - beam.from.y) * t
-      );
+    const dx = endX - startX;
+    const dy = endY - startY;
+    const width = Math.hypot(dx, dy);
+    const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
 
-      cells.add(pointKey(x, y));
-    }
-
-    return cells;
+    return {
+      left: `${startX}px`,
+      top: `${startY}px`,
+      width: `${width}px`,
+      transform: `translateY(-50%) rotate(${angle}deg)`,
+    };
   };
 
-  const scanCells = renderBeamCells(scanBeam);
-  const shotCells = renderBeamCells(shotBeam);
+  const scanBeamStyle = getBeamStyle(scanBeam);
+  const aimBeamStyle = getBeamStyle(aimBeam);
+  const shotBeamStyle = getBeamStyle(shotBeam);
 
   if (loadingMission) {
     return (
@@ -2578,13 +2626,19 @@ export default function CodeQuestGame() {
 
         .cq-board {
           display: grid;
-          gap: 4px;
+          gap: ${BOARD_GAP}px;
           width: fit-content;
+          position: relative;
           margin: 18px auto;
-          padding: 12px;
+          padding: ${BOARD_PADDING}px;
           border-radius: 18px;
-          background: #111827;
-          box-shadow: inset 0 0 0 1px rgba(255,255,255,.05);
+          background:
+            radial-gradient(circle at 50% 20%, rgba(59,130,246,.08), transparent 42%),
+            linear-gradient(180deg, #111827 0%, #0b1220 100%);
+          box-shadow:
+            inset 0 0 0 1px rgba(255,255,255,.06),
+            inset 0 0 34px rgba(0,0,0,.36),
+            0 16px 32px rgba(15,23,42,.16);
         }
 
         .cq-cell {
@@ -2595,61 +2649,295 @@ export default function CodeQuestGame() {
           position: relative;
           border-radius: 8px;
           background:
-            radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), rgba(255,255,255,.25) 40%, transparent 41%),
-            #dbe4ef;
+            linear-gradient(135deg, rgba(255,255,255,.22), transparent 34%),
+            radial-gradient(circle at 28% 25%, rgba(255,255,255,.38), transparent 25%),
+            linear-gradient(180deg, #dbe6ef 0%, #cbd8e5 100%);
+          box-shadow:
+            inset 0 1px 0 rgba(255,255,255,.72),
+            inset 0 -1px 0 rgba(100,116,139,.16);
           font-size: 25px;
           overflow: hidden;
+          z-index: 1;
+        }
+
+        .cq-cell:not(.wall)::before {
+          content: "";
+          position: absolute;
+          inset: 0;
+          pointer-events: none;
+          opacity: .24;
+          background:
+            linear-gradient(90deg, transparent 49%, rgba(100,116,139,.12) 50%, transparent 51%),
+            linear-gradient(0deg, transparent 49%, rgba(100,116,139,.09) 50%, transparent 51%);
+          background-size: 18px 18px;
         }
 
         .cq-cell.wall {
           background:
-            linear-gradient(135deg, rgba(255,255,255,.07) 25%, transparent 25%) 0 0/16px 16px,
-            linear-gradient(315deg, rgba(255,255,255,.05) 25%, transparent 25%) 0 0/16px 16px,
-            #1f2937;
-          box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+            linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px) 0 0/18px 18px,
+            linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px) 0 0/18px 18px,
+            linear-gradient(135deg, #334155 0%, #1e293b 55%, #172033 100%);
+          box-shadow:
+            inset 0 0 0 1px rgba(255,255,255,.055),
+            inset 0 -6px 10px rgba(0,0,0,.18),
+            inset 0 5px 9px rgba(255,255,255,.025);
+        }
+
+        .cq-cell.wall::after {
+          content: "";
+          position: absolute;
+          inset: 5px;
+          border-radius: 5px;
+          border: 1px solid rgba(148,163,184,.08);
+          box-shadow: inset 0 0 10px rgba(0,0,0,.12);
         }
 
         .cq-cell.goal {
-          background: #dcfce7;
-          box-shadow: inset 0 0 0 2px #22c55e, 0 0 16px rgba(34,197,94,.28);
+          background:
+            radial-gradient(circle, rgba(255,255,255,.9) 0%, rgba(220,252,231,.95) 36%, rgba(187,247,208,.92) 100%);
+          box-shadow:
+            inset 0 0 0 2px #22c55e,
+            0 0 18px rgba(34,197,94,.30);
+          animation: cqGoalPulse 1.8s ease-in-out infinite;
+        }
+
+        @keyframes cqGoalPulse {
+          0%, 100% {
+            box-shadow: inset 0 0 0 2px #22c55e, 0 0 10px rgba(34,197,94,.24);
+          }
+          50% {
+            box-shadow: inset 0 0 0 2px #16a34a, 0 0 24px rgba(34,197,94,.46);
+          }
         }
 
         .cq-cell.scan {
-          box-shadow: inset 0 0 0 3px rgba(59,130,246,.55);
+          box-shadow:
+            inset 0 0 0 3px rgba(59,130,246,.62),
+            inset 0 0 18px rgba(59,130,246,.20),
+            0 0 12px rgba(59,130,246,.18);
+          animation: cqScanPulse .65s ease-in-out infinite alternate;
+        }
+
+        @keyframes cqScanPulse {
+          from { filter: brightness(1); }
+          to { filter: brightness(1.13); }
         }
 
         .cq-cell.shot {
-          box-shadow: inset 0 0 0 3px rgba(239,68,68,.7);
-          background: #fee2e2;
+          box-shadow:
+            inset 0 0 0 3px rgba(239,68,68,.82),
+            inset 0 0 20px rgba(239,68,68,.22),
+            0 0 14px rgba(239,68,68,.28);
+          background:
+            radial-gradient(circle, #fff 0%, #fee2e2 34%, #fecaca 100%);
+          animation: cqShotFlash .22s ease-out;
+        }
+
+        @keyframes cqShotFlash {
+          from { transform: scale(.94); filter: brightness(1.5); }
+          to { transform: scale(1); filter: brightness(1); }
         }
 
         .cq-player {
           display: inline-flex;
           align-items: center;
           gap: 2px;
-          font-size: 23px;
-          z-index: 3;
+          position: relative;
+          z-index: 7;
+          font-size: 0;
+          filter: none;
+          animation: cqRobotIdle 1.6s ease-in-out infinite;
+        }
+
+        .cq-player::before {
+          content: "";
+          position: absolute;
+          width: 35px;
+          height: 10px;
+          left: 50%;
+          bottom: -5px;
+          transform: translateX(-50%);
+          border-radius: 50%;
+          background: rgba(15,23,42,.17);
+          filter: blur(2px);
+          z-index: -1;
         }
 
         .cq-player span {
-          font-size: 12px;
+          display: grid;
+          place-items: center;
+          width: 15px;
+          height: 15px;
+          border-radius: 999px;
+          background: rgba(37,99,235,.92);
+          color: white;
+          font-size: 8px;
+          box-shadow: 0 0 6px rgba(37,99,235,.42);
+        }
+
+        @keyframes cqRobotIdle {
+          0%, 100% { transform: translateY(0); }
+          50% { transform: translateY(-2px); }
+        }
+
+        .cq-character-img {
+          display: block;
+          width: 46px;
+          height: 46px;
+          object-fit: contain;
+          user-select: none;
+          pointer-events: none;
+        }
+
+        .cq-player-img {
+          filter: drop-shadow(0 4px 4px rgba(15,23,42,.26));
+        }
+
+        .cq-enemy-img {
+          width: 33px;
+          height: 33px;
+          filter: drop-shadow(0 4px 4px rgba(127,29,29,.28));
+        }
+
+        .cq-beam-overlay {
+          position: absolute;
+          height: 23px;
+          object-fit: fill;
+          object-position: left center;
+          transform-origin: left center;
+          pointer-events: none;
+          z-index: 5;
+          user-select: none;
+        }
+
+        .cq-scan-beam {
+          opacity: .88;
+          filter: drop-shadow(0 0 5px rgba(34,211,238,.72));
+          animation: cqRealBeamPulse .55s ease-in-out infinite alternate;
+        }
+
+        .cq-aim-beam {
+          height: 16px;
+          opacity: .72;
+          filter: drop-shadow(0 0 4px rgba(239,68,68,.58));
+          animation: cqRealBeamPulse .42s ease-in-out infinite alternate;
+        }
+
+        .cq-shot-beam {
+          height: 24px;
+          opacity: 1;
+          filter: drop-shadow(0 0 7px rgba(239,68,68,.9));
+          animation: cqShotBeamFlash .3s ease-out;
+        }
+
+        @keyframes cqRealBeamPulse {
+          from { opacity: .58; }
+          to { opacity: .96; }
+        }
+
+        @keyframes cqShotBeamFlash {
+          from {
+            opacity: 1;
+            filter: brightness(1.55) drop-shadow(0 0 10px rgba(239,68,68,1));
+          }
+          to {
+            opacity: .8;
+            filter: brightness(1) drop-shadow(0 0 5px rgba(239,68,68,.7));
+          }
         }
 
         .cq-enemy {
           display: grid;
           justify-items: center;
+          position: relative;
+          z-index: 3;
           line-height: 1;
-          font-size: 24px;
+          font-size: 0;
+          filter: none;
+          animation: cqEnemyIdle 1.25s ease-in-out infinite;
+        }
+
+        .cq-enemy::before {
+          content: "";
+          position: absolute;
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          background: radial-gradient(circle, rgba(239,68,68,.16), transparent 70%);
+          z-index: -1;
         }
 
         .cq-enemy span {
-          margin-top: 3px;
+          position: absolute;
+          left: 50%;
+          bottom: -7px;
+          transform: translateX(-50%);
+          z-index: 9;
+          margin: 0;
+          min-width: 24px;
           padding: 2px 4px;
           border-radius: 999px;
-          background: #fee2e2;
-          color: #991b1b;
-          font-size: 8px;
+          background: linear-gradient(180deg, #b91c1c, #7f1d1d);
+          color: white;
+          border: 1px solid rgba(255,255,255,.75);
+          box-shadow: 0 2px 5px rgba(127,29,29,.28);
+          font-size: 7px;
+          line-height: 1;
           font-weight: 900;
+          white-space: nowrap;
+        }
+
+        @keyframes cqEnemyIdle {
+          0%, 100% { transform: translateY(0) rotate(-1deg); }
+          50% { transform: translateY(-2px) rotate(1deg); }
+        }
+
+        .cq-diamond {
+          position: relative;
+          z-index: 2;
+          display: inline-block;
+          font-size: 27px;
+          filter: drop-shadow(0 0 5px rgba(14,165,233,.42));
+          animation: cqDiamondFloat 1.7s ease-in-out infinite;
+        }
+
+        .cq-diamond::after {
+          content: "";
+          position: absolute;
+          width: 5px;
+          height: 5px;
+          right: 1px;
+          top: 0;
+          border-radius: 50%;
+          background: white;
+          box-shadow: 0 0 6px white;
+        }
+
+        @keyframes cqDiamondFloat {
+          0%, 100% { transform: translateY(0) scale(1); }
+          50% { transform: translateY(-2px) scale(1.04); }
+        }
+
+        .cq-gravel {
+          position: relative;
+          z-index: 2;
+          display: inline-block;
+          font-size: 26px;
+          filter: drop-shadow(0 4px 2px rgba(71,85,105,.22));
+        }
+
+        .cq-goal-marker {
+          position: relative;
+          z-index: 3;
+          display: inline-block;
+          font-size: 27px;
+          filter: drop-shadow(0 3px 3px rgba(21,128,61,.22));
+          animation: cqFlagWave 1.2s ease-in-out infinite alternate;
+        }
+
+        @keyframes cqFlagWave {
+          from { transform: rotate(-2deg) scale(1); }
+          to { transform: rotate(2deg) scale(1.05); }
         }
 
         .cq-hud {
@@ -3084,6 +3372,36 @@ export default function CodeQuestGame() {
                 }, ${CELL_SIZE}px)`,
               }}
             >
+              {scanBeamStyle && (
+                <img
+                  src={SCAN_BEAM_IMAGE}
+                  alt=""
+                  aria-hidden="true"
+                  className="cq-beam-overlay cq-scan-beam"
+                  style={scanBeamStyle}
+                />
+              )}
+
+              {aimBeamStyle && (
+                <img
+                  src={SHOT_BEAM_IMAGE}
+                  alt=""
+                  aria-hidden="true"
+                  className="cq-beam-overlay cq-aim-beam"
+                  style={aimBeamStyle}
+                />
+              )}
+
+              {shotBeamStyle && (
+                <img
+                  src={SHOT_BEAM_IMAGE}
+                  alt=""
+                  aria-hidden="true"
+                  className="cq-beam-overlay cq-shot-beam"
+                  style={shotBeamStyle}
+                />
+              )}
+
               {terrain.map((row, y) =>
                 row.map((cell, x) => {
                   const key = pointKey(x, y);
@@ -3096,8 +3414,7 @@ export default function CodeQuestGame() {
                     goal.y === y
                       ? "goal"
                       : "",
-                    scanCells.has(key) ? "scan" : "",
-                    shotCells.has(key) ? "shot" : "",
+
                   ]
                     .filter(Boolean)
                     .join(" ");

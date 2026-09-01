@@ -22,8 +22,10 @@ import MazeBuilder from "./MazeBuilder.jsx";
 import ArtistBuilder from "./ArtistBuilder";
 import MusicBuilder from "./MusicBuilder";
 import ShooterBuilder from "./ShooterBuilder";
-import CodeQuestGame from "./CodeQuestGame.jsx";
-import CodeQuestBuilder from "./CodeQuestBuilder.jsx";
+import CodeQuestGame from "./CodeQuestGame";
+import CodeQuestBuilder from "./CodeQuestBuilder";
+import TeacherAnnouncements from "./TeacherAnnouncements.jsx";
+import StudentAnnouncements from "./StudentAnnouncements.jsx";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <BrowserRouter>
@@ -31,26 +33,51 @@ ReactDOM.createRoot(document.getElementById("root")).render(
       <Route path="/" element={<Login />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
+
+      <Route path="/student" element={<StudentHome />} />
+      <Route path="/student-classes" element={<StudentClasses />} />
+      <Route path="/student-tasks" element={<StudentTasks />} />
+      <Route
+        path="/student-announcements"
+        element={<StudentAnnouncements />}
+      />
+
+      <Route
+        path="/teacher-dashboard"
+        element={<TeacherDashboard />}
+      />
+      <Route
+        path="/teacher-classes"
+        element={<TeacherClasses />}
+      />
+      <Route
+        path="/teacher-progress"
+        element={<TeacherProgress />}
+      />
+      <Route
+        path="/teacher-announcements"
+        element={<TeacherAnnouncements />}
+      />
+
+      <Route path="/admin-dashboard" element={<AdminDashboard />} />
+
       <Route path="/maze" element={<Maze />} />
       <Route path="/artist-game" element={<ArtistGame />} />
       <Route path="/miner-game" element={<MinerGame />} />
-      <Route path="/student-classes" element={<StudentClasses />} />
-      <Route path="/student-tasks" element={<StudentTasks />} />
-      <Route path="/teacher-progress" element={<TeacherProgress />} />
-      <Route path="/student" element={<StudentHome />} />
-      <Route path="/teacher-dashboard" element={<TeacherDashboard />} />
-      <Route path="/teacher-classes" element={<TeacherClasses />} />
-      <Route path="/admin-dashboard" element={<AdminDashboard />} />
-      <Route path="/miner-builder" element={<MinerBuilder />} />
       <Route path="/music-game" element={<MusicGame />} />
       <Route path="/shooter-game" element={<ShooterGame />} />
+      <Route path="/code-quest" element={<CodeQuestGame />} />
+      <Route path="/code-quest-game" element={<CodeQuestGame />} />
+
       <Route path="/maze-builder" element={<MazeBuilder />} />
+      <Route path="/miner-builder" element={<MinerBuilder />} />
       <Route path="/artist-builder" element={<ArtistBuilder />} />
       <Route path="/music-builder" element={<MusicBuilder />} />
       <Route path="/shooter-builder" element={<ShooterBuilder />} />
-      <Route path="/code-quest" element={<CodeQuestGame />} />
-      <Route path="/code-quest-game" element={<CodeQuestGame />} />
-      <Route path="/code-quest-builder" element={<CodeQuestBuilder />} />
+      <Route
+        path="/code-quest-builder"
+        element={<CodeQuestBuilder />}
+      />
     </Routes>
   </BrowserRouter>
 );

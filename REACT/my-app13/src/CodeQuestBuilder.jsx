@@ -64,6 +64,8 @@ const createEmptyMap = (rows, cols) => {
 
 const createLevel = (level, rows, cols) => ({
   id: level,
+  rows,
+  cols,
   title: `Level ${level} - Custom Mission`,
   goalText:
     "Complete the mission objectives and reach extraction using programming blocks.",
@@ -147,8 +149,6 @@ const isReachable = (level) => {
 export default function CodeQuestBuilder() {
   const [teacherId, setTeacherId] = useState("");
   const [title, setTitle] = useState("Custom Code Quest");
-  const [rows, setRows] = useState(13);
-  const [cols, setCols] = useState(13);
   const [levels, setLevels] = useState(() =>
     createLevels(13, 13)
   );
@@ -205,23 +205,42 @@ export default function CodeQuestBuilder() {
           return;
         }
 
-        const loadedRows = Number(game.rows || 13);
-        const loadedCols = Number(game.cols || 13);
+        const fallbackRows = Number(game.rows || 13);
+        const fallbackCols = Number(game.cols || 13);
         const nextLevels = {};
 
         LEVEL_NUMBERS.forEach((level) => {
           const saved = game.codeQuestLevels[level] || {};
+          const savedMap =
+            Array.isArray(saved.map) && saved.map.length
+              ? saved.map.map((row) => String(row).split(""))
+              : null;
+          const levelRows = Math.max(
+            9,
+            Math.min(
+              Number(saved.rows || savedMap?.length || fallbackRows),
+              17
+            )
+          );
+          const levelCols = Math.max(
+            9,
+            Math.min(
+              Number(saved.cols || savedMap?.[0]?.length || fallbackCols),
+              17
+            )
+          );
+
           nextLevels[level] = {
             id: level,
+            rows: levelRows,
+            cols: levelCols,
             title:
               saved.title || `Level ${level} - Custom Mission`,
             goalText:
               saved.goalText ||
               "Complete the mission objectives and reach extraction using programming blocks.",
             map:
-              Array.isArray(saved.map) && saved.map.length
-                ? saved.map.map((row) => String(row).split(""))
-                : createEmptyMap(loadedRows, loadedCols),
+              savedMap || createEmptyMap(levelRows, levelCols),
             start: {
               x: Number(saved.start?.x ?? 1),
               y: Number(saved.start?.y ?? 1),
@@ -244,8 +263,6 @@ export default function CodeQuestBuilder() {
 
         setEditingId(editId);
         setTitle(game.title || "Custom Code Quest");
-        setRows(loadedRows);
-        setCols(loadedCols);
         setLevels(nextLevels);
         setCurrentLevel(1);
         setStatus("✅ Existing Code Quest loaded. Edit and save when ready.");
@@ -279,23 +296,90 @@ export default function CodeQuestBuilder() {
     );
 
     if (
-      safeRows === rows &&
-      safeCols === cols
+      safeRows === currentData.rows &&
+      safeCols === currentData.cols
     ) {
       return;
     }
 
-    const shouldReset = window.confirm(
-      "Changing the grid size resets all 10 Code Quest levels. Continue?"
+    updateCurrentLevel((levelData) => {
+      const oldMap = levelData.map;
+      const oldRows = oldMap.length;
+      const oldCols = oldMap[0]?.length || 0;
+      const nextMap = createEmptyMap(safeRows, safeCols);
+
+      // Remove the automatically created goal before copying the old map.
+      nextMap[safeRows - 2][safeCols - 2] = ".";
+
+      const copyRows = Math.min(oldRows - 1, safeRows - 1);
+      const copyCols = Math.min(oldCols - 1, safeCols - 1);
+
+      for (let y = 1; y < copyRows; y += 1) {
+        for (let x = 1; x < copyCols; x += 1) {
+          nextMap[y][x] = oldMap[y][x];
+        }
+      }
+
+      // Keep exactly one goal. If the old goal was cropped out, create a new one.
+      let goalFound = false;
+      for (let y = 1; y < safeRows - 1; y += 1) {
+        for (let x = 1; x < safeCols - 1; x += 1) {
+          if (nextMap[y][x] === "G") {
+            if (!goalFound) {
+              goalFound = true;
+            } else {
+              nextMap[y][x] = ".";
+            }
+          }
+        }
+      }
+
+      if (!goalFound) {
+        nextMap[safeRows - 2][safeCols - 2] = "G";
+      }
+
+      const nextStart = {
+        ...levelData.start,
+        x:
+          levelData.start.x > 0 && levelData.start.x < safeCols - 1
+            ? levelData.start.x
+            : 1,
+        y:
+          levelData.start.y > 0 && levelData.start.y < safeRows - 1
+            ? levelData.start.y
+            : 1,
+      };
+
+      // Start must always remain on an empty tile.
+      nextMap[nextStart.y][nextStart.x] = ".";
+
+      const nextEnemyHp = {};
+      Object.entries(levelData.enemyHp || {}).forEach(([key, hp]) => {
+        const [x, y] = key.split("-").map(Number);
+        if (
+          y > 0 &&
+          y < safeRows - 1 &&
+          x > 0 &&
+          x < safeCols - 1 &&
+          nextMap[y]?.[x] === "E"
+        ) {
+          nextEnemyHp[key] = hp;
+        }
+      });
+
+      return {
+        ...levelData,
+        rows: safeRows,
+        cols: safeCols,
+        map: nextMap,
+        start: nextStart,
+        enemyHp: nextEnemyHp,
+      };
+    });
+
+    setStatus(
+      `✅ Level ${currentLevel} grid changed to ${safeRows} × ${safeCols}. Other levels were not changed.`
     );
-
-    if (!shouldReset) return;
-
-    setRows(safeRows);
-    setCols(safeCols);
-    setLevels(createLevels(safeRows, safeCols));
-    setCurrentLevel(1);
-    setStatus("⚠ All 10 levels were reset to the new grid size.");
   };
 
   const handleCellClick = (x, y) => {
@@ -330,8 +414,8 @@ export default function CodeQuestBuilder() {
         if (
           x === 0 ||
           y === 0 ||
-          x === cols - 1 ||
-          y === rows - 1
+          x === currentData.cols - 1 ||
+          y === currentData.rows - 1
         ) {
           next.map[y][x] = "#";
         } else {
@@ -346,8 +430,8 @@ export default function CodeQuestBuilder() {
         if (
           x === 0 ||
           y === 0 ||
-          x === cols - 1 ||
-          y === rows - 1
+          x === currentData.cols - 1 ||
+          y === currentData.rows - 1
         ) {
           next.map[y][x] = "#";
           return next;
@@ -460,8 +544,8 @@ export default function CodeQuestBuilder() {
       ...prev,
       [currentLevel]: createLevel(
         currentLevel,
-        rows,
-        cols
+        currentData.rows,
+        currentData.cols
       ),
     }));
 
@@ -509,6 +593,8 @@ export default function CodeQuestBuilder() {
 
       result[level] = {
         id: level,
+        rows: data.rows,
+        cols: data.cols,
         title: data.title.trim(),
         goalText: data.goalText.trim(),
         map: data.map.map((row) => row.join("")),
@@ -543,8 +629,10 @@ export default function CodeQuestBuilder() {
       title: title.trim(),
       type: "code-quest",
       teacherId,
-      rows,
-      cols,
+      // Kept for backwards compatibility with older saved games.
+      // Each level now stores its own rows/cols inside codeQuestLevels.
+      rows: levels[1]?.rows || 13,
+      cols: levels[1]?.cols || 13,
       codeQuestLevels: serializeLevels(),
       updatedAt: Date.now(),
     };
@@ -650,9 +738,12 @@ export default function CodeQuestBuilder() {
                 type="number"
                 min="9"
                 max="17"
-                value={rows}
+                value={currentData.rows}
                 onChange={(event) =>
-                  changeGridSize(event.target.value, cols)
+                  changeGridSize(
+                    event.target.value,
+                    currentData.cols
+                  )
                 }
               />
             </div>
@@ -663,13 +754,20 @@ export default function CodeQuestBuilder() {
                 type="number"
                 min="9"
                 max="17"
-                value={cols}
+                value={currentData.cols}
                 onChange={(event) =>
-                  changeGridSize(rows, event.target.value)
+                  changeGridSize(
+                    currentData.rows,
+                    event.target.value
+                  )
                 }
               />
             </div>
           </div>
+
+          <p style={styles.gridHint}>
+            Grid size applies only to Level {currentLevel}. Each level can use a different map size.
+          </p>
 
           <h3 style={styles.subheading}>
             Level {currentLevel} Mission
@@ -814,8 +912,8 @@ export default function CodeQuestBuilder() {
             <div
               style={{
                 ...styles.grid,
-                gridTemplateColumns: `repeat(${cols}, 42px)`,
-                gridTemplateRows: `repeat(${rows}, 42px)`,
+                gridTemplateColumns: `repeat(${currentData.cols}, 42px)`,
+                gridTemplateRows: `repeat(${currentData.rows}, 42px)`,
               }}
             >
               {currentData.map.map((row, y) =>
@@ -1110,6 +1208,12 @@ const styles = {
     display: "grid",
     gridTemplateColumns: "1fr 1fr",
     gap: "10px",
+  },
+  gridHint: {
+    margin: "8px 0 0",
+    color: "#64748b",
+    fontSize: "11px",
+    lineHeight: 1.4,
   },
   summaryBox: {
     display: "flex",

@@ -48,19 +48,31 @@ export default function StudentHome() {
           <div style={styles.buttons}>
             <button
               style={styles.primaryBtn}
-              onClick={() => (window.location.href = "/student-tasks")}
+              onClick={() =>
+                (window.location.href = "/student-tasks")
+              }
             >
               🎮 My Activities
             </button>
 
             <button
               style={styles.secondaryBtn}
-              onClick={() => (window.location.href = "/student-classes")}
+              onClick={() =>
+                (window.location.href = "/student-classes")
+              }
             >
               🏫 My Classes
             </button>
 
-            
+            <button
+              style={styles.lightBtn}
+              onClick={() =>
+                (window.location.href =
+                  "/student-announcements")
+              }
+            >
+              📢 Announcements
+            </button>
           </div>
         </div>
       </div>
