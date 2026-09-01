@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { auth, db } from "./firebase";
-import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { onAuthStateChanged } from "firebase/auth";
+import { addDoc, collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import { calculateEfficiencyScore, countSourceBlocks } from "./scoring";
 import {
   DndContext,
@@ -12,6 +13,8 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+
+const AI_HINT_URL = import.meta.env.VITE_AI_HINT_URL || "http://localhost:5000/api/ai/hint";
 
 const REST = "REST";
 
@@ -30,7 +33,7 @@ const VIOLIN_DURATION_MS = 1000;
 
 export default function MusicGame() {
   const [level, setLevel] = useState(1);
-  const [unlockedLevel, setUnlockedLevel] = useState(10);
+  const [unlockedLevel, setUnlockedLevel] = useState(1);
 
   const [programs, setPrograms] = useState({ piano: [], violin: [] });
   const [functionBlocks, setFunctionBlocks] = useState([]);
@@ -54,8 +57,42 @@ export default function MusicGame() {
   const customGameIdFromUrl = searchParams.get("customGameId");
   const [customTargets, setCustomTargets] = useState(null);
   const [customOptimalBlocks, setCustomOptimalBlocks] = useState(null);
+  const [customAllowedBlocks, setCustomAllowedBlocks] = useState(null);
+  const [customViolinUnlocks, setCustomViolinUnlocks] = useState(null);
   const [customGameTitle, setCustomGameTitle] = useState("");
   const [loadingCustomGame, setLoadingCustomGame] = useState(true);
+  const [authUserId, setAuthUserId] = useState("");
+  const [authReady, setAuthReady] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUserId(user?.uid || "");
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const progressStorageKey = authUserId
+    ? `logicbuilders:v2:music:${authUserId}:${taskId || customGameIdFromUrl || "default"}:unlocked`
+    : "";
+
+  const hintStorageKey = authUserId
+    ? `logicbuilders:v1:ai-hints:music:${authUserId}:${taskId || customGameIdFromUrl || "default"}`
+    : "";
+
+
+  useEffect(() => {
+    if (!authReady || !authUserId || !hintStorageKey) return;
+
+    const saved = Number(localStorage.getItem(hintStorageKey));
+    const safeCount = Number.isFinite(saved)
+      ? Math.max(0, Math.min(saved, 3))
+      : 0;
+
+    setHintsUsed(safeCount);
+  }, [authReady, authUserId, hintStorageKey]);
+
 
   const defaultTargets = {
     // Level 1: sequence / order
@@ -207,7 +244,60 @@ export default function MusicGame() {
 
   const targets = customTargets || defaultTargets;
   const target = targets[level] || { piano: [], violin: [] };
-  const violinUnlocked = customTargets ? Boolean(target.violin?.length) : level >= 6;
+  const isCustomMusic = Boolean(customTargets);
+  const violinUnlocked = isCustomMusic
+    ? Boolean(customViolinUnlocks?.[level] ?? target.violin?.length)
+    : level >= 6;
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadUnlockedProgress = async () => {
+      if (!authReady || !authUserId || !progressStorageKey) return;
+
+      const saved = Number(localStorage.getItem(progressStorageKey));
+      let unlocked = Number.isFinite(saved) && saved >= 1 ? Math.min(saved, 10) : 1;
+      const user = auth.currentUser;
+
+      if (user && taskId) {
+        try {
+          const snapshot = await getDocs(
+            query(collection(db, "progress"), where("studentId", "==", user.uid))
+          );
+          const completed = new Set();
+          snapshot.forEach((item) => {
+            const data = item.data();
+            if (data.taskId === taskId && data.status === "completed") {
+              const completedLevel = Number(data.level);
+              if (Number.isFinite(completedLevel)) completed.add(completedLevel);
+            }
+          });
+          let consecutive = 0;
+          while (completed.has(consecutive + 1)) consecutive += 1;
+          unlocked = Math.max(unlocked, Math.min(consecutive + 1, 10));
+        } catch (error) {
+          console.warn("Could not restore Music level progress from Firestore:", error);
+        }
+      }
+
+      if (!cancelled) {
+        setUnlockedLevel(unlocked);
+        setLevel(unlocked);
+        localStorage.setItem(progressStorageKey, String(unlocked));
+      }
+    };
+
+    loadUnlockedProgress();
+    return () => { cancelled = true; };
+  }, [authReady, authUserId, progressStorageKey, taskId, customLevels]);
+
+  const unlockNextLevel = (completedLevel) => {
+    setUnlockedLevel((prev) => {
+      const next = Math.min(Math.max(prev, Number(completedLevel) + 1), 10);
+      if (progressStorageKey) localStorage.setItem(progressStorageKey, String(next));
+      return next;
+    });
+  };
 
 
   const blockExplanations = {
@@ -244,6 +334,8 @@ export default function MusicGame() {
   };
 
   useEffect(() => {
+    if (loadingCustomGame || isCustomMusic) return;
+
     const currentLevelNumber = Number(level);
     if (!currentLevelNumber) return;
 
@@ -255,7 +347,7 @@ export default function MusicGame() {
     if (newlyAvailableExplanations.length > 0) {
       setBlockIntro(newlyAvailableExplanations);
     }
-  }, [level]);
+  }, [level, loadingCustomGame, isCustomMusic]);
 
   const closeBlockIntro = () => {
     blockIntro.forEach((explanation) => {
@@ -265,6 +357,8 @@ export default function MusicGame() {
   };
 
   const showBlockExplanationsAgain = () => {
+    if (isCustomMusic) return;
+
     const currentLevelNumber = Number(level);
     if (!currentLevelNumber) return;
 
@@ -294,6 +388,8 @@ export default function MusicGame() {
         if (!customGameId) {
           setCustomTargets(null);
           setCustomOptimalBlocks(null);
+          setCustomAllowedBlocks(null);
+          setCustomViolinUnlocks(null);
           setCustomGameTitle("");
           setLoadingCustomGame(false);
           return;
@@ -305,23 +401,43 @@ export default function MusicGame() {
 
           if (game.type === "music" && game.musicLevels) {
             const loadedTargets = {};
+            const loadedAllowedBlocks = {};
+            const loadedViolinUnlocks = {};
 
             for (let i = 1; i <= 10; i++) {
               const raw = game.musicLevels[String(i)] || game.musicLevels[i] || {};
-              const notes = raw.notes || [];
-              const instrument = raw.instrument || "piano";
 
-              loadedTargets[i] = {
-                piano: instrument === "piano" ? notes : [],
-                violin: instrument === "violin" ? notes : [],
-              };
+              if (Array.isArray(raw.piano) || Array.isArray(raw.violin)) {
+                loadedTargets[i] = {
+                  piano: Array.isArray(raw.piano) ? raw.piano : [],
+                  violin: Array.isArray(raw.violin) ? raw.violin : [],
+                };
+              } else {
+                // Backward compatibility with the previous one-track custom Music format.
+                const notes = raw.notes || [];
+                const instrument = raw.instrument || "piano";
+                loadedTargets[i] = {
+                  piano: instrument === "piano" ? notes : [],
+                  violin: instrument === "violin" ? notes : [],
+                };
+              }
+
+              loadedAllowedBlocks[i] = Array.isArray(raw.allowedBlocks)
+                ? raw.allowedBlocks
+                : ["note", "rest", "repeat", "function"];
+
+              loadedViolinUnlocks[i] =
+                typeof raw.violinUnlocked === "boolean"
+                  ? raw.violinUnlocked
+                  : Boolean(loadedTargets[i].violin?.length);
             }
 
             setCustomTargets(loadedTargets);
             setCustomOptimalBlocks(game.optimalBlocks || null);
+            setCustomAllowedBlocks(loadedAllowedBlocks);
+            setCustomViolinUnlocks(loadedViolinUnlocks);
             setCustomGameTitle(game.title || "Custom Music Game");
             setLevel(1);
-            setUnlockedLevel(10);
           }
         }
       } catch (error) {
@@ -357,6 +473,11 @@ export default function MusicGame() {
   ];
 
   const availableBlocks = paletteBlocks.filter((block) => {
+    if (isCustomMusic) {
+      const allowed = customAllowedBlocks?.[level] || ["note", "rest", "repeat", "function"];
+      return allowed.includes(block.type);
+    }
+
     if (block.type === "repeat" && level < 2) return false;
     if (block.type === "function" && level < 3) return false;
     if (block.type === "rest" && level < 4) return false;
@@ -365,8 +486,12 @@ export default function MusicGame() {
 
   const changeLevel = (newLevel) => {
     if (running) return;
+    if (Number(newLevel) > unlockedLevel) {
+      setMessage("🔒 Complete the previous level first.");
+      return;
+    }
 
-    if (newLevel >= 6 && level < 6) {
+    if (!isCustomMusic && newLevel >= 6 && level < 6) {
       setShowUnlockAnimation(true);
 
       setTimeout(() => {
@@ -379,7 +504,6 @@ export default function MusicGame() {
     setFunctionBlocks([]);
     setMessage("");
     setAiHint("");
-    setHintsUsed(0);
     setActiveNotes({ piano: null, violin: null });
     setActiveIndex(-1);
   };
@@ -642,7 +766,6 @@ export default function MusicGame() {
     setPrograms({ piano: [], violin: [] });
     setMessage("");
     setAiHint("");
-    setHintsUsed(0);
     setActiveNotes({ piano: null, violin: null });
     setActiveIndex(-1);
   };
@@ -748,6 +871,7 @@ export default function MusicGame() {
 
     if (correct) {
       const score = calculateScore();
+      unlockNextLevel(level);
       if (level < 10) {
         setMessage(`🎉 Correct! Score: ${score}`);
       } else {
@@ -850,13 +974,15 @@ export default function MusicGame() {
       const optimalBlocks = customOptimalBlocks || defaultOptimalBlocks;
       const expectedBlocks = Number(optimalBlocks[String(level)] || optimalBlocks[level] || defaultOptimalBlocks[level] || 8);
 
-      const response = await fetch("http://localhost:5000/api/ai/hint", {
+      const response = await fetch(AI_HINT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           game: "music",
           level,
           title: customGameTitle || "Music Builder",
+          hintNumber: hintsUsed + 1,
+          previousHint: aiHint || "",
           blocks: { programs, functionBlocks },
           blocksUsed: totalBlocks,
           optimalBlocks: expectedBlocks,
@@ -870,6 +996,7 @@ export default function MusicGame() {
             violinProgramExpanded: violinUnlocked ? expandProgram(programs.violin) : [],
             targetMelody: target,
             functionBlocks,
+            availableBlocks: availableBlocks.map((block) => block.type),
           },
         }),
       });
@@ -882,7 +1009,13 @@ export default function MusicGame() {
       }
 
       setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
-      setHintsUsed((prev) => prev + 1);
+      setHintsUsed((prev) => {
+        const next = Math.min(prev + 1, 3);
+        if (hintStorageKey) {
+          localStorage.setItem(hintStorageKey, String(next));
+        }
+        return next;
+      });
     } catch (error) {
       console.error("AI hint error:", error);
       setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Τρέξε πρώτα npm run server.");
@@ -905,7 +1038,7 @@ export default function MusicGame() {
       taskTitle: taskSnap.exists() ? taskSnap.data().title : "Music Game",
       classId: taskSnap.exists() ? taskSnap.data().classId : "",
       className: taskSnap.exists() ? taskSnap.data().className : "",
-      activityType: "music",
+      activityType: isCustomMusic ? "custom-music" : "music",
       level,
       status,
       score,
@@ -974,17 +1107,21 @@ export default function MusicGame() {
         )}
 
         <div style={styles.header}>
-          <h1 style={styles.title}>Music Builder 🎵</h1>
+          <h1 style={styles.title}>{customGameTitle || "Music Builder"} 🎵</h1>
           <p style={styles.subtitle}>
-            Piano starts from Level 1. Violin is introduced from Level 6.
+            {isCustomMusic
+              ? "Use the blocks and instruments selected by your teacher for each custom level."
+              : "Piano starts from Level 1. Violin is introduced from Level 6."}
           </p>
-          <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "#eef2ff", color: "#3730a3", fontWeight: "bold", cursor: "pointer" }}>
-            Show block explanations again
-          </button>
+          {!isCustomMusic && (
+            <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "#eef2ff", color: "#3730a3", fontWeight: "bold", cursor: "pointer" }}>
+              Show block explanations again
+            </button>
+          )}
 
           <div style={styles.levelButtons}>
             {Array.from({ length: 10 }, (_, i) => i + 1).map((levelNumber) => {
-              const locked = false;
+              const locked = levelNumber > unlockedLevel;
 
               return (
                 <button
@@ -996,9 +1133,9 @@ export default function MusicGame() {
                     ...(locked ? styles.lockedLevelBtn : {}),
                   }}
                   onClick={() => changeLevel(levelNumber)}
-                  disabled={false}
+                  disabled={locked || running}
                 >
-                  ✅ Level {levelNumber}
+                  {locked ? "🔒" : "✅"} Level {levelNumber}
                 </button>
               );
             })}
@@ -1089,7 +1226,7 @@ export default function MusicGame() {
               ))}
             </div>
 
-            {level >= 3 && (
+            {availableBlocks.some((block) => block.type === "function") && (
               <div style={styles.functionBox}>
                 <h3>Function Builder</h3>
                 <p style={styles.functionHelp}>
@@ -1168,8 +1305,8 @@ export default function MusicGame() {
                 🗑 Clear All
               </button>
 
-              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading}>
-                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading || hintsUsed >= 3}>
+                {hintLoading ? "Thinking..." : hintsUsed >= 3 ? "🤖 AI Hints Used (3/3)" : `🤖 AI Hint (${hintsUsed}/3)`}
               </button>
             </div>
 

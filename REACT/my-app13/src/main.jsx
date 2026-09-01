@@ -22,6 +22,8 @@ import MazeBuilder from "./MazeBuilder.jsx";
 import ArtistBuilder from "./ArtistBuilder";
 import MusicBuilder from "./MusicBuilder";
 import ShooterBuilder from "./ShooterBuilder";
+import CodeQuestGame from "./CodeQuestGame.jsx";
+import CodeQuestBuilder from "./CodeQuestBuilder.jsx";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <BrowserRouter>
@@ -46,7 +48,9 @@ ReactDOM.createRoot(document.getElementById("root")).render(
       <Route path="/artist-builder" element={<ArtistBuilder />} />
       <Route path="/music-builder" element={<MusicBuilder />} />
       <Route path="/shooter-builder" element={<ShooterBuilder />} />
+      <Route path="/code-quest" element={<CodeQuestGame />} />
+      <Route path="/code-quest-game" element={<CodeQuestGame />} />
+      <Route path="/code-quest-builder" element={<CodeQuestBuilder />} />
     </Routes>
   </BrowserRouter>
 );
-

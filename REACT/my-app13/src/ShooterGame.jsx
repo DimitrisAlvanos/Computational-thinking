@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { auth, db } from "./firebase";
-import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { onAuthStateChanged } from "firebase/auth";
+import { addDoc, collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import { calculateEfficiencyScore, countSourceBlocks } from "./scoring";
 import {
   DndContext,
@@ -13,7 +14,8 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 
-const ALWAYS_UNLOCK_LEVELS = true;
+const AI_HINT_URL = import.meta.env.VITE_AI_HINT_URL || "http://localhost:5000/api/ai/hint";
+
 const MAX_WHILE_LOOPS = 50;
 
 const gridToShooterPoint = (point) => ({
@@ -37,26 +39,42 @@ const buildCustomShooterLevels = (game) => {
       y: enemyPoint.y,
     };
 
+    const rawAllowed = Array.isArray(raw.allowedBlocks)
+      ? [...raw.allowedBlocks]
+      : [
+          "angle",
+          "shoot",
+          ...(i >= 2 ? ["repeat"] : []),
+          ...(i >= 4 ? ["while", "true"] : []),
+          ...(i >= 5 ? ["move"] : []),
+          ...(i >= 6 ? ["render"] : []),
+        ];
+
+    if (rawAllowed.includes("while") && !rawAllowed.includes("true")) {
+      rawAllowed.push("true");
+    }
+
+    const dangerPoint = raw.enemyDangerPoint
+      ? gridToShooterPoint(raw.enemyDangerPoint)
+      : player;
+
     custom[i] = {
       title: `${game?.title || "Custom Target Shooter"} - Level ${i}`,
-      goal: "Defeat the target using the available programming blocks.",
+      goal: "Defeat the target using the blocks selected by your teacher.",
       player,
       enemy: { ...enemyPoint, hp: Number(firstEnemy.hp || 1) },
-      range: 650,
+      range: Number(raw.range || 650),
       optimalBlocks: Number(optimal[String(i)] || optimal[i] || 8),
-      allowed: [
-        "angle",
-        "shoot",
-        ...(i >= 2 ? ["repeat"] : []),
-        ...(i >= 4 ? ["while", "true"] : []),
-        ...(i >= 5 ? ["move"] : []),
-        ...(i >= 6 ? ["render"] : []),
-      ],
+      allowed: rawAllowed,
       movingEnemy,
-      enemySpeed: 1.4,
-      renderAngle: 0,
-      startAngle: 0,
+      enemySpeed: Number(raw.enemySpeed || 1.4),
+      renderAngle: Number(raw.renderAngle ?? 0),
+      startAngle: Number(raw.startAngle ?? 0),
       enemyPath: movingEnemy ? [enemyPoint, pathEnd] : undefined,
+      enemyShooter: Boolean(raw.enemyShooter),
+      enemyFireEvery: Number(raw.enemyFireEvery || 1),
+      enemyShotRange: Number(raw.enemyShotRange || 520),
+      enemyDangerPoint: dangerPoint,
       customObstacles: raw.obstacles || [],
     };
   }
@@ -94,6 +112,39 @@ export default function ShooterGame() {
   const [customLevels, setCustomLevels] = useState(null);
   const [customGameTitle, setCustomGameTitle] = useState("");
   const [loadingCustomGame, setLoadingCustomGame] = useState(true);
+  const [authUserId, setAuthUserId] = useState("");
+  const [authReady, setAuthReady] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUserId(user?.uid || "");
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const progressStorageKey = authUserId
+    ? `logicbuilders:v2:shooter:${authUserId}:${taskId || customGameIdFromUrl || "default"}:unlocked`
+    : "";
+
+  const hintStorageKey = authUserId
+    ? `logicbuilders:v1:ai-hints:shooter:${authUserId}:${taskId || customGameIdFromUrl || "default"}`
+    : "";
+
+
+  useEffect(() => {
+    if (!authReady || !authUserId || !hintStorageKey) return;
+
+    const saved = Number(localStorage.getItem(hintStorageKey));
+    const safeCount = Number.isFinite(saved)
+      ? Math.max(0, Math.min(saved, 3))
+      : 0;
+
+    setHintsUsed(safeCount);
+  }, [authReady, authUserId, hintStorageKey]);
+
+  const [unlockedLevel, setUnlockedLevel] = useState(1);
 
 
   const defaultLevels = {
@@ -228,7 +279,52 @@ export default function ShooterGame() {
 
   const activeLevels = customLevels || defaultLevels;
   const currentLevel = activeLevels[level] || activeLevels[1];
-  const isLevelUnlocked = () => ALWAYS_UNLOCK_LEVELS;
+  const isCustomShooter = Boolean(customLevels);
+  const isLevelUnlocked = (targetLevel) => Number(targetLevel) <= unlockedLevel;
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadUnlockedProgress = async () => {
+      if (!authReady || !authUserId || !progressStorageKey) return;
+
+      const saved = Number(localStorage.getItem(progressStorageKey));
+      let unlocked = Number.isFinite(saved) && saved >= 1 ? Math.min(saved, 10) : 1;
+      const user = auth.currentUser;
+      const availableLevels = Object.keys(activeLevels).map(Number).filter(Number.isFinite);
+      const maxLevel = availableLevels.length ? Math.max(...availableLevels) : 10;
+
+      if (user && taskId) {
+        try {
+          const snapshot = await getDocs(
+            query(collection(db, "progress"), where("studentId", "==", user.uid))
+          );
+          const completed = new Set();
+          snapshot.forEach((item) => {
+            const data = item.data();
+            if (data.taskId === taskId && data.status === "completed") {
+              const completedLevel = Number(data.level);
+              if (Number.isFinite(completedLevel)) completed.add(completedLevel);
+            }
+          });
+          let consecutive = 0;
+          while (completed.has(consecutive + 1)) consecutive += 1;
+          unlocked = Math.max(unlocked, Math.min(consecutive + 1, maxLevel));
+        } catch (error) {
+          console.warn("Could not restore Shooter level progress from Firestore:", error);
+        }
+      }
+
+      if (!cancelled) {
+        setUnlockedLevel(unlocked);
+        setLevel(unlocked);
+        localStorage.setItem(progressStorageKey, String(unlocked));
+      }
+    };
+
+    loadUnlockedProgress();
+    return () => { cancelled = true; };
+  }, [authReady, authUserId, progressStorageKey, taskId, customLevels]);
 
   useEffect(() => {
     const loadCustomGame = async () => {
@@ -271,7 +367,7 @@ export default function ShooterGame() {
   useEffect(() => {
     resetLevelState(level);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [level]);
+  }, [level, customLevels]);
 
   const blockExplanations = {
     1: {
@@ -313,6 +409,8 @@ export default function ShooterGame() {
   };
 
   useEffect(() => {
+    if (loadingCustomGame || isCustomShooter) return;
+
     const currentLevelNumber = Number(level);
     if (!currentLevelNumber) return;
 
@@ -324,7 +422,7 @@ export default function ShooterGame() {
     if (newlyAvailableExplanations.length > 0) {
       setBlockIntro(newlyAvailableExplanations);
     }
-  }, [level]);
+  }, [level, loadingCustomGame, isCustomShooter]);
 
   const closeBlockIntro = () => {
     blockIntro.forEach((explanation) => {
@@ -334,6 +432,8 @@ export default function ShooterGame() {
   };
 
   const showBlockExplanationsAgain = () => {
+    if (isCustomShooter) return;
+
     const currentLevelNumber = Number(level);
     if (!currentLevelNumber) return;
 
@@ -378,7 +478,6 @@ export default function ShooterGame() {
     setRenderBeam(null);
     setMessage("");
     setAiHint("");
-    setHintsUsed(0);
   };
 
   const makeBlock = (block) => ({
@@ -587,7 +686,11 @@ export default function ShooterGame() {
   };
 
   const changeLevel = (newLevel) => {
-    if (running || !isLevelUnlocked(newLevel)) return;
+    if (running) return;
+    if (!isLevelUnlocked(newLevel)) {
+      setMessage("🔒 Complete the previous level first.");
+      return;
+    }
     setLevel(newLevel);
   };
 
@@ -1058,7 +1161,13 @@ export default function ShooterGame() {
     });
 
   const unlockNextLevel = () => {
-    // All levels are always available.
+    setUnlockedLevel((prev) => {
+      const available = Object.keys(activeLevels).map(Number).filter(Number.isFinite);
+      const maxLevel = available.length ? Math.max(...available) : 10;
+      const next = Math.min(Math.max(prev, Number(level) + 1), maxLevel);
+      if (progressStorageKey) localStorage.setItem(progressStorageKey, String(next));
+      return next;
+    });
   };
 
 
@@ -1079,13 +1188,15 @@ export default function ShooterGame() {
       setHintLoading(true);
       setAiHint("");
 
-      const response = await fetch("http://localhost:5000/api/ai/hint", {
+      const response = await fetch(AI_HINT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           game: "target shooter",
           level,
           title: customGameTitle || "Target Shooter",
+          hintNumber: hintsUsed + 1,
+          previousHint: aiHint || "",
           blocks: program,
           blocksUsed: countSourceBlocks(program),
           optimalBlocks: currentLevel.optimalBlocks,
@@ -1103,6 +1214,7 @@ export default function ShooterGame() {
             allowWhile: (currentLevel.allowed || []).includes("while"),
             renderAngle: currentLevel.renderAngle,
             renderBeam,
+            allowedBlocks: currentLevel.allowed || [],
           },
         }),
       });
@@ -1115,7 +1227,13 @@ export default function ShooterGame() {
       }
 
       setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
-      setHintsUsed((prev) => prev + 1);
+      setHintsUsed((prev) => {
+        const next = Math.min(prev + 1, 3);
+        if (hintStorageKey) {
+          localStorage.setItem(hintStorageKey, String(next));
+        }
+        return next;
+      });
     } catch (error) {
       console.error("AI hint error:", error);
       setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Τρέξε πρώτα npm run server.");
@@ -1138,7 +1256,7 @@ export default function ShooterGame() {
       taskTitle: taskSnap.exists() ? taskSnap.data().title : "Target Shooter",
       classId: taskSnap.exists() ? taskSnap.data().classId : "",
       className: taskSnap.exists() ? taskSnap.data().className : "",
-      activityType: "shooter",
+      activityType: isCustomShooter ? "custom-shooter" : "shooter",
       level,
       status,
       score,
@@ -1170,9 +1288,11 @@ export default function ShooterGame() {
         <div style={styles.header}>
           <h1>{customGameTitle || "Target Shooter"} 🎯</h1>
           <p>Program your shooter, scan with Render Ray, dodge enemy fire, and destroy the robot.</p>
-          <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "rgba(219,234,254,.16)", color: "#bfdbfe", fontWeight: "bold", cursor: "pointer" }}>
-            Show block explanations again
-          </button>
+          {!isCustomShooter && (
+            <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "rgba(219,234,254,.16)", color: "#bfdbfe", fontWeight: "bold", cursor: "pointer" }}>
+              Show block explanations again
+            </button>
+          )}
 
           <div style={styles.levelButtons}>
             {Object.keys(activeLevels).map((l) => {
@@ -1186,7 +1306,7 @@ export default function ShooterGame() {
                   disabled={locked || running}
                   onClick={() => changeLevel(levelNumber)}
                 >
-                  Level {levelNumber}
+                  {locked ? "🔒 " : ""}Level {levelNumber}
                 </button>
               );
             })}
@@ -1393,8 +1513,8 @@ export default function ShooterGame() {
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
               <button style={styles.stopBtn} onClick={stopProgram} disabled={!running}>⛔ Stop</button>
               <button style={styles.clearBtn} onClick={clearProgram} disabled={running}>🗑 Clear</button>
-              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading}>
-                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading || hintsUsed >= 3}>
+                {hintLoading ? "Thinking..." : hintsUsed >= 3 ? "🤖 AI Hints Used (3/3)" : `🤖 AI Hint (${hintsUsed}/3)`}
               </button>
             </div>
 

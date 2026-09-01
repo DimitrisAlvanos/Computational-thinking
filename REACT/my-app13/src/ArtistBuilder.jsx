@@ -1,191 +1,216 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { auth, db } from "./firebase";
 import { onAuthStateChanged } from "firebase/auth";
 import { addDoc, collection, doc, getDoc } from "firebase/firestore";
 
-const COLORS = ["black", "red", "blue", "green", "purple", "orange"];
+const BLOCK_CATALOG = [
+  { key: "moveForward", label: "Move Forward", icon: "⬆️", defaultUnlock: 1 },
+  { key: "turnLeft", label: "Turn Left", icon: "↩️", defaultUnlock: 2 },
+  { key: "turnRight", label: "Turn Right", icon: "↪️", defaultUnlock: 2 },
+  { key: "penUp", label: "Pen Up", icon: "✋", defaultUnlock: 6 },
+  { key: "penDown", label: "Pen Down", icon: "✏️", defaultUnlock: 1 },
+  { key: "penColor", label: "Pen Color", icon: "🎨", defaultUnlock: 1 },
+  { key: "repeat", label: "Repeat", icon: "🔁", defaultUnlock: 3 }
+];
 
-const createEmptyArtistLevels = () => {
+const createBlockUnlocks = () =>
+  Object.fromEntries(BLOCK_CATALOG.map((block) => [block.key, block.defaultUnlock]));
+
+const allowedBlocksForLevel = (unlocks, level) => {
+  const result = BLOCK_CATALOG
+    .filter((block) => Number(unlocks[block.key] || 99) <= Number(level))
+    .map((block) => block.key);
+
+  return result;
+};
+
+const LEVELS = Array.from({ length: 10 }, (_, i) => i + 1);
+const COLORS = [
+  { name: "Black", value: "#111827" },
+  { name: "Red", value: "#ef4444" },
+  { name: "Blue", value: "#2563eb" },
+  { name: "Green", value: "#16a34a" },
+  { name: "Yellow", value: "#f59e0b" },
+  { name: "Orange", value: "#f97316" },
+  { name: "Purple", value: "#7c3aed" },
+];
+
+const createLevels = () => {
   const levels = {};
-
-  for (let level = 1; level <= 10; level++) {
+  LEVELS.forEach((level) => {
     levels[level] = {
-      points: [],
       lines: [],
+      anchor: null,
+      strokeId: 1,
       optimalBlocks: 10,
     };
-  }
-
+  });
   return levels;
 };
+
+const scorePreview = (optimal) =>
+  [0, 1, 2, 3].map((extra) => ({
+    blocks: Number(optimal || 1) + extra,
+    score: Math.max(100 - extra * 5, 50),
+  }));
 
 export default function ArtistBuilder() {
   const [teacherId, setTeacherId] = useState("");
   const [title, setTitle] = useState("Custom Artist Game");
   const [currentLevel, setCurrentLevel] = useState(1);
-  const [levels, setLevels] = useState(createEmptyArtistLevels());
-  const [selectedColor, setSelectedColor] = useState("black");
+  const [levels, setLevels] = useState(createLevels);
+  const [selectedColor, setSelectedColor] = useState(COLORS[1].value);
   const [status, setStatus] = useState("");
+  const [blockUnlocks, setBlockUnlocks] = useState(createBlockUnlocks);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        window.location.href = "/login";
-        return;
-      }
-
+      if (!user) return (window.location.href = "/login");
       const snap = await getDoc(doc(db, "users", user.uid));
-
       if (!snap.exists() || snap.data().role !== "teacher") {
         window.location.href = "/login";
         return;
       }
-
       setTeacherId(user.uid);
     });
-
     return () => unsub();
   }, []);
 
   const currentData = levels[currentLevel];
 
-  const gridPointToPixel = (x, y) => ({
-    x: 40 + x * 50,
-    y: 40 + y * 50,
-  });
+  const updateCurrent = (updater) => {
+    setLevels((prev) => ({
+      ...prev,
+      [currentLevel]: updater(prev[currentLevel]),
+    }));
+    setStatus("");
+  };
+
+  const gridPointToPixel = (x, y) => ({ x: 40 + x * 50, y: 40 + y * 50 });
 
   const handlePointClick = (x, y) => {
-    const newLevels = JSON.parse(JSON.stringify(levels));
-    const levelData = newLevels[currentLevel];
-    const nextPoint = { x, y };
+    updateCurrent((data) => {
+      const next = JSON.parse(JSON.stringify(data));
+      const point = { x, y };
 
-    if (levelData.points.length > 0) {
-      const previousPoint = levelData.points[levelData.points.length - 1];
+      if (!next.anchor) {
+        next.anchor = point;
+        return next;
+      }
 
-      levelData.lines.push({
-        x1: previousPoint.x,
-        y1: previousPoint.y,
-        x2: nextPoint.x,
-        y2: nextPoint.y,
+      if (next.anchor.x === x && next.anchor.y === y) return next;
+
+      next.lines.push({
+        x1: next.anchor.x,
+        y1: next.anchor.y,
+        x2: x,
+        y2: y,
         color: selectedColor,
+        strokeId: next.strokeId,
       });
-    }
+      next.anchor = point;
+      return next;
+    });
+  };
 
-    levelData.points.push(nextPoint);
-    setLevels(newLevels);
-    setStatus("");
+  const startNewStroke = () => {
+    updateCurrent((data) => ({
+      ...data,
+      anchor: null,
+      strokeId: Number(data.strokeId || 1) + 1,
+    }));
   };
 
   const undoLastLine = () => {
-    const newLevels = JSON.parse(JSON.stringify(levels));
-    const levelData = newLevels[currentLevel];
+    updateCurrent((data) => {
+      const next = JSON.parse(JSON.stringify(data));
 
-    if (levelData.points.length > 0) {
-      levelData.points.pop();
-    }
+      if (next.lines.length === 0) {
+        next.anchor = null;
+        return next;
+      }
 
-    if (levelData.lines.length > 0) {
-      levelData.lines.pop();
-    }
+      const removed = next.lines.pop();
+      const previous = next.lines[next.lines.length - 1];
 
-    setLevels(newLevels);
+      next.anchor =
+        previous && previous.strokeId === removed.strokeId
+          ? { x: previous.x2, y: previous.y2 }
+          : { x: removed.x1, y: removed.y1 };
+
+      return next;
+    });
   };
 
   const clearLevel = () => {
-    const newLevels = JSON.parse(JSON.stringify(levels));
-    newLevels[currentLevel].points = [];
-    newLevels[currentLevel].lines = [];
-    setLevels(newLevels);
-    setStatus("");
-  };
-
-  const updateOptimalBlocks = (value) => {
-    const newLevels = JSON.parse(JSON.stringify(levels));
-    newLevels[currentLevel].optimalBlocks = Number(value);
-    setLevels(newLevels);
+    updateCurrent((data) => ({
+      ...data,
+      lines: [],
+      anchor: null,
+      strokeId: 1,
+    }));
   };
 
   const validateLevels = () => {
-    for (let level = 1; level <= 10; level++) {
-      if (!levels[level].lines || levels[level].lines.length === 0) {
-        return `⚠ Level ${level} must have at least one line.`;
+    for (const level of LEVELS) {
+      if (!levels[level].lines.length) {
+        return `⚠ Level ${level} must contain at least one target line.`;
+      }
+      if (Number(levels[level].optimalBlocks) < 1) {
+        return `⚠ Level ${level} needs a valid optimal source-block value.`;
       }
     }
-
     return "";
   };
 
   const saveGame = async () => {
-    if (!title.trim()) {
-      setStatus("⚠ Please give a title.");
-      return;
-    }
+    if (!teacherId) return setStatus("⚠ Teacher account is still loading.");
+    if (!title.trim()) return setStatus("⚠ Please give the game a title.");
 
     const error = validateLevels();
-
-    if (error) {
-      setStatus(error);
-      return;
-    }
+    if (error) return setStatus(error);
 
     const artistLevels = {};
     const optimalBlocks = {};
 
-    for (let level = 1; level <= 10; level++) {
+    LEVELS.forEach((level) => {
       artistLevels[level] = {
-        targetLines: levels[level].lines,
+        targetLines: levels[level].lines.map(({ strokeId, ...line }) => line),
+        allowedBlocks: allowedBlocksForLevel(blockUnlocks, level),
       };
-
-      optimalBlocks[level] = Number(levels[level].optimalBlocks || 10);
-    }
+      optimalBlocks[level] = Number(levels[level].optimalBlocks);
+    });
 
     await addDoc(collection(db, "customGames"), {
       title: title.trim(),
       type: "artist",
       teacherId,
-      canvasSize: 380,
+      canvasSize: 600,
       artistLevels,
       optimalBlocks,
+      blockUnlocks,
       createdAt: Date.now(),
     });
 
     setStatus("✅ Custom Artist Game saved!");
   };
 
-  const renderGridPoints = () => {
-    const points = [];
-
-    for (let y = 0; y <= 6; y++) {
-      for (let x = 0; x <= 6; x++) {
-        const p = gridPointToPixel(x, y);
-
-        points.push(
-          <button
-            key={`${x}-${y}`}
-            onClick={() => handlePointClick(x, y)}
-            title={`Point ${x}, ${y}`}
-            style={{
-              ...styles.gridPoint,
-              left: p.x - 7,
-              top: p.y - 7,
-            }}
-          />
-        );
-      }
-    }
-
-    return points;
-  };
+  const preview = useMemo(
+    () => scorePreview(currentData.optimalBlocks),
+    [currentData.optimalBlocks]
+  );
 
   return (
     <div style={styles.page}>
-      <h1>Artist Game Builder</h1>
-      <p>Create 10 custom Artist levels by drawing the target shape.</p>
+      <div style={styles.header}>
+        <span style={styles.badge}>🎨 Artist Builder</span>
+        <h1 style={styles.h1}>Create Custom Artist Game</h1>
+        <p style={styles.subtitle}>
+          Draw 10 targets using the same fixed colors as Artist Game. Use New Stroke for disconnected shapes.
+        </p>
+      </div>
 
-      <button
-        style={styles.backBtn}
-        onClick={() => (window.location.href = "/teacher-dashboard")}
-      >
+      <button style={styles.backBtn} onClick={() => (window.location.href = "/teacher-dashboard")}>
         Back to Dashboard
       </button>
 
@@ -194,55 +219,59 @@ export default function ArtistBuilder() {
           <h2>Settings</h2>
 
           <label style={styles.label}>Game Title</label>
-          <input
-            style={styles.input}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
+          <input style={styles.input} value={title} onChange={(e) => setTitle(e.target.value)} />
 
           <label style={styles.label}>Level</label>
-          <select
-            style={styles.input}
-            value={currentLevel}
-            onChange={(e) => setCurrentLevel(Number(e.target.value))}
-          >
-            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((level) => (
-              <option key={level} value={level}>
-                Level {level}
-              </option>
-            ))}
+          <select style={styles.input} value={currentLevel} onChange={(e) => setCurrentLevel(Number(e.target.value))}>
+            {LEVELS.map((level) => <option key={level} value={level}>Level {level}</option>)}
           </select>
 
           <label style={styles.label}>Line Color</label>
-          <select
-            style={styles.input}
-            value={selectedColor}
-            onChange={(e) => setSelectedColor(e.target.value)}
-          >
+          <div style={styles.colorRow}>
             {COLORS.map((color) => (
-              <option key={color} value={color}>
-                {color}
-              </option>
+              <button
+                key={color.value}
+                type="button"
+                title={color.name}
+                onClick={() => setSelectedColor(color.value)}
+                style={{
+                  ...styles.colorButton,
+                  background: color.value,
+                  ...(selectedColor === color.value ? styles.colorSelected : {}),
+                }}
+              />
             ))}
-          </select>
+          </div>
 
-          <label style={styles.label}>Optimal Blocks for Level {currentLevel}</label>
+          <BlockCurriculumEditor unlocks={blockUnlocks} setUnlocks={setBlockUnlocks} />
+
+          <label style={styles.label}>Optimal Source Blocks — Level {currentLevel}</label>
           <input
             style={styles.input}
             type="number"
             min="1"
             value={currentData.optimalBlocks}
-            onChange={(e) => updateOptimalBlocks(e.target.value)}
+            onChange={(e) =>
+              updateCurrent((data) => ({ ...data, optimalBlocks: Number(e.target.value) || 1 }))
+            }
           />
 
-          <button style={styles.secondaryBtn} onClick={undoLastLine}>
-            Undo Last Point
-          </button>
+          <ScoringPreview rows={preview} />
 
+          <p style={styles.note}>
+            For a true optimal value, test the shortest valid block program. Repeat counts once plus
+            the blocks nested inside it.
+          </p>
+
+          <button style={styles.secondaryBtn} onClick={startNewStroke}>
+            ✋ New Stroke / Pen Up
+          </button>
+          <button style={styles.secondaryBtn} onClick={undoLastLine}>
+            ↶ Undo Last Line
+          </button>
           <button style={styles.resetBtn} onClick={clearLevel}>
             Clear Current Level
           </button>
-
           <button style={styles.saveBtn} onClick={saveGame}>
             Save Custom Artist Game
           </button>
@@ -253,25 +282,25 @@ export default function ArtistBuilder() {
         <div style={styles.card}>
           <h2>Level {currentLevel} Target Preview</h2>
           <p style={styles.help}>
-            Click points to create connected lines. Change color before clicking the next point.
+            First click sets the start point. Every next click draws a segment. Press New Stroke before
+            starting a disconnected part of the drawing.
           </p>
 
           <div style={styles.canvasWrap}>
             <svg width="380" height="380" style={styles.svgCanvas}>
-              {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+              {Array.from({ length: 7 }, (_, i) => (
                 <g key={i}>
-                  <line x1={40 + i * 50} y1={40} x2={40 + i * 50} y2={340} stroke="#e5e7eb" />
-                  <line x1={40} y1={40 + i * 50} x2={340} y2={40 + i * 50} stroke="#e5e7eb" />
+                  <line x1={40 + i * 50} y1="40" x2={40 + i * 50} y2="340" stroke="#e5e7eb" />
+                  <line x1="40" y1={40 + i * 50} x2="340" y2={40 + i * 50} stroke="#e5e7eb" />
                 </g>
               ))}
 
               {currentData.lines.map((line, index) => {
                 const start = gridPointToPixel(line.x1, line.y1);
                 const end = gridPointToPixel(line.x2, line.y2);
-
                 return (
                   <line
-                    key={index}
+                    key={`${index}-${line.strokeId}`}
                     x1={start.x}
                     y1={start.y}
                     x2={end.x}
@@ -282,14 +311,38 @@ export default function ArtistBuilder() {
                   />
                 );
               })}
+
+              {currentData.anchor && (
+                <circle
+                  cx={gridPointToPixel(currentData.anchor.x, currentData.anchor.y).x}
+                  cy={gridPointToPixel(currentData.anchor.x, currentData.anchor.y).y}
+                  r="9"
+                  fill="none"
+                  stroke="#2563eb"
+                  strokeWidth="3"
+                />
+              )}
             </svg>
 
-            {renderGridPoints()}
+            {Array.from({ length: 7 }, (_, y) =>
+              Array.from({ length: 7 }, (_, x) => {
+                const point = gridPointToPixel(x, y);
+                return (
+                  <button
+                    key={`${x}-${y}`}
+                    type="button"
+                    onClick={() => handlePointClick(x, y)}
+                    style={{ ...styles.gridPoint, left: point.x - 7, top: point.y - 7 }}
+                  />
+                );
+              })
+            )}
           </div>
 
           <div style={styles.legend}>
             <span>Lines: {currentData.lines.length}</span>
-            <span>Points: {currentData.points.length}</span>
+            <span>Current stroke: {currentData.strokeId}</span>
+            <span>{currentData.anchor ? `Anchor: ${currentData.anchor.x},${currentData.anchor.y}` : "Choose a start point"}</span>
           </div>
         </div>
       </div>
@@ -297,113 +350,130 @@ export default function ArtistBuilder() {
   );
 }
 
+
+function BlockCurriculumEditor({ unlocks, setUnlocks }) {
+  return (
+    <div style={styles.curriculumBox}>
+      <div style={styles.curriculumHeader}>
+        <div>
+          <strong>Block Curriculum</strong>
+          <p style={styles.curriculumHelp}>
+            Choose the first level where each block becomes available. Once unlocked, it stays available in later levels.
+          </p>
+        </div>
+      </div>
+
+      <div style={styles.curriculumList}>
+        {BLOCK_CATALOG.map((block) => (
+          <div key={block.key} style={styles.curriculumRow}>
+            <span style={styles.curriculumName}>
+              <span>{block.icon}</span>
+              <strong>{block.label}</strong>
+            </span>
+
+            <select
+              style={styles.curriculumSelect}
+              value={unlocks[block.key] ?? "never"}
+              onChange={(e) =>
+                setUnlocks((prev) => ({
+                  ...prev,
+                  [block.key]:
+                    e.target.value === "never" ? "never" : Number(e.target.value),
+                }))
+              }
+            >
+              <option value="never">Never</option>
+              {Array.from({ length: 10 }, (_, index) => index + 1).map((level) => (
+                <option key={level} value={level}>
+                  Unlock at Level {level}
+                </option>
+              ))}
+            </select>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ScoringPreview({ rows }) {
+  return (
+    <div style={styles.scoreBox}>
+      <strong>Scoring preview</strong>
+      {rows.map((row) => <span key={row.blocks}>{row.blocks} blocks → {row.score}</span>)}
+    </div>
+  );
+}
+
 const styles = {
-  page: {
-    minHeight: "100vh",
-    background: "#f3f6fb",
-    color: "#1f2937",
-    padding: "30px",
-    fontFamily: "Arial, sans-serif",
-  },
-  layout: {
-    display: "grid",
-    gridTemplateColumns: "360px 1fr",
-    gap: "25px",
-    alignItems: "flex-start",
-  },
-  card: {
-    background: "white",
-    padding: "25px",
-    borderRadius: "16px",
-    boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
-    overflowX: "auto",
-  },
-  backBtn: {
-    background: "#4b5563",
-    color: "white",
-    border: "none",
-    padding: "10px 16px",
-    borderRadius: "8px",
-    cursor: "pointer",
-    marginBottom: "20px",
-  },
-  label: {
-    display: "block",
-    fontWeight: "bold",
-    marginBottom: "6px",
-  },
-  input: {
-    width: "100%",
-    padding: "12px",
+  page: { minHeight: "100vh", background: "#f3f6fb", color: "#1f2937", padding: "30px", fontFamily: "Arial, sans-serif" },
+  header: { textAlign: "center", marginBottom: "18px" },
+  badge: { display: "inline-block", padding: "7px 12px", borderRadius: "999px", background: "#fce7f3", color: "#be185d", fontWeight: "bold" },
+  h1: { margin: "10px 0 5px" },
+  subtitle: { color: "#6b7280", margin: 0 },
+  layout: { display: "grid", gridTemplateColumns: "370px 1fr", gap: "24px", alignItems: "flex-start" },
+  card: { background: "white", padding: "24px", borderRadius: "18px", boxShadow: "0 8px 22px rgba(0,0,0,.08)", overflowX: "auto" },
+  backBtn: { background: "#111827", color: "white", border: "none", padding: "10px 16px", borderRadius: "10px", cursor: "pointer", marginBottom: "20px" },
+  label: { display: "block", margin: "13px 0 6px", fontWeight: "bold" },
+  input: { width: "100%", boxSizing: "border-box", padding: "11px", borderRadius: "10px", border: "1px solid #cbd5e1", background: "white" },
+  colorRow: { display: "flex", gap: "9px", flexWrap: "wrap", marginBottom: "8px" },
+  colorButton: { width: "34px", height: "34px", borderRadius: "50%", border: "3px solid white", boxShadow: "0 0 0 1px #cbd5e1", cursor: "pointer" },
+  colorSelected: { boxShadow: "0 0 0 3px #2563eb" },
+  secondaryBtn: { width: "100%", background: "#7c3aed", color: "white", border: "none", padding: "11px", borderRadius: "10px", cursor: "pointer", marginTop: "10px", fontWeight: "bold" },
+  resetBtn: { width: "100%", background: "#6b7280", color: "white", border: "none", padding: "11px", borderRadius: "10px", cursor: "pointer", marginTop: "10px", fontWeight: "bold" },
+  saveBtn: { width: "100%", background: "#2563eb", color: "white", border: "none", padding: "12px", borderRadius: "10px", cursor: "pointer", marginTop: "10px", fontWeight: "bold" },
+  note: { color: "#6b7280", fontSize: "13px", lineHeight: 1.45 },
+  help: { color: "#6b7280", lineHeight: 1.45 },
+  status: { color: "#2563eb", fontWeight: "bold" },
+  scoreBox: { display: "grid", gap: "5px", background: "#eff6ff", color: "#1e3a8a", borderRadius: "12px", padding: "12px", marginTop: "12px", fontSize: "13px" },
+  canvasWrap: { width: "380px", height: "380px", position: "relative", background: "#f9fafb", border: "2px solid #e5e7eb", borderRadius: "16px", margin: "0 auto" },
+  svgCanvas: { position: "absolute", inset: 0 },
+  gridPoint: { position: "absolute", width: "14px", height: "14px", borderRadius: "50%", border: "2px solid #2563eb", background: "white", cursor: "pointer", padding: 0 },
+  legend: { display: "flex", gap: "15px", flexWrap: "wrap", marginTop: "15px", justifyContent: "center", fontWeight: "bold" },
+
+  curriculumBox: {
+    marginTop: "16px",
     marginBottom: "14px",
-    borderRadius: "8px",
-    border: "1px solid #d1d5db",
+    padding: "14px",
+    borderRadius: "14px",
+    background: "rgba(148,163,184,.10)",
+    border: "1px solid rgba(148,163,184,.25)",
   },
-  secondaryBtn: {
-    width: "100%",
-    background: "#7c3aed",
-    color: "white",
-    border: "none",
-    padding: "12px",
-    borderRadius: "8px",
-    cursor: "pointer",
-    marginBottom: "10px",
-  },
-  resetBtn: {
-    width: "100%",
-    background: "#6b7280",
-    color: "white",
-    border: "none",
-    padding: "12px",
-    borderRadius: "8px",
-    cursor: "pointer",
-    marginBottom: "10px",
-  },
-  saveBtn: {
-    width: "100%",
-    background: "#2563eb",
-    color: "white",
-    border: "none",
-    padding: "12px",
-    borderRadius: "8px",
-    cursor: "pointer",
-    fontWeight: "bold",
-  },
-  status: {
-    fontWeight: "bold",
-    color: "#2563eb",
-    marginTop: "15px",
-  },
-  help: {
-    color: "#6b7280",
-  },
-  canvasWrap: {
-    width: "380px",
-    height: "380px",
-    position: "relative",
-    background: "#f9fafb",
-    border: "2px solid #e5e7eb",
-    borderRadius: "16px",
-  },
-  svgCanvas: {
-    position: "absolute",
-    left: 0,
-    top: 0,
-  },
-  gridPoint: {
-    position: "absolute",
-    width: "14px",
-    height: "14px",
-    borderRadius: "50%",
-    border: "2px solid #2563eb",
-    background: "white",
-    cursor: "pointer",
-    padding: 0,
-  },
-  legend: {
+  curriculumHeader: {
     display: "flex",
-    gap: "15px",
-    marginTop: "15px",
-    fontWeight: "bold",
+    justifyContent: "space-between",
+    gap: "10px",
+    marginBottom: "10px",
   },
+  curriculumHelp: {
+    margin: "5px 0 0",
+    fontSize: "12px",
+    lineHeight: 1.4,
+    opacity: 0.78,
+  },
+  curriculumList: {
+    display: "grid",
+    gap: "8px",
+  },
+  curriculumRow: {
+    display: "grid",
+    gridTemplateColumns: "1fr minmax(145px, 175px)",
+    gap: "8px",
+    alignItems: "center",
+  },
+  curriculumName: {
+    display: "flex",
+    alignItems: "center",
+    gap: "7px",
+    fontSize: "13px",
+  },
+  curriculumSelect: {
+    width: "100%",
+    padding: "8px",
+    borderRadius: "8px",
+    border: "1px solid #cbd5e1",
+    background: "white",
+    color: "#111827",
+  },
+
 };

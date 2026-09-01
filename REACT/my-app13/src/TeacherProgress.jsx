@@ -14,6 +14,8 @@ const gameLabels = {
   "custom-artist": "Custom Artist",
   "custom-music": "Custom Music",
   "custom-shooter": "Custom Shooter",
+  "code-quest": "Code Quest",
+  "custom-code-quest": "Custom Code Quest",
 };
 
 const normalizeActivityType = (activityType = "") => {

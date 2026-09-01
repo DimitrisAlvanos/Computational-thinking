@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import "./maze.css";
 import { auth, db } from "./firebase";
-import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { onAuthStateChanged } from "firebase/auth";
+import { addDoc, collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import {
   DndContext,
   DragOverlay,
@@ -12,6 +12,8 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+
+const AI_HINT_URL = import.meta.env.VITE_AI_HINT_URL || "http://localhost:5000/api/ai/hint";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_RUNTIME_STEPS = 500;
@@ -239,6 +241,40 @@ const BLOCK_EXPLANATIONS = {
   },
 };
 
+
+const normalizeCustomMazeAllowedBlocks = (allowed) => {
+  if (!Array.isArray(allowed)) {
+    return ["moveForward", "turn", "repeatUntilGoal", "ifPath", "ifElse"];
+  }
+
+  const normalized = new Set();
+
+  allowed.forEach((type) => {
+    // Backward compatibility with an earlier Builder schema.
+    if (type === "move") {
+      normalized.add("moveForward");
+      normalized.add("turn");
+      return;
+    }
+    if (type === "repeat") {
+      normalized.add("repeatUntilGoal");
+      return;
+    }
+    if (type === "ifWall") {
+      normalized.add("ifPath");
+      return;
+    }
+    if (type === "whileWall") {
+      normalized.add("ifElse");
+      return;
+    }
+
+    normalized.add(type);
+  });
+
+  return [...normalized];
+};
+
 export default function Maze() {
   const [level, setLevel] = useState(1);
   const [player, setPlayer] = useState({ ...DEFAULT_LEVELS[1].start });
@@ -262,6 +298,39 @@ export default function Maze() {
   );
 
   const taskId = new URLSearchParams(window.location.search).get("taskId");
+  const [authUserId, setAuthUserId] = useState("");
+  const [authReady, setAuthReady] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUserId(user?.uid || "");
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const progressStorageKey = authUserId
+    ? `logicbuilders:v2:maze:${authUserId}:${taskId || "default"}:unlocked`
+    : "";
+
+  const hintStorageKey = authUserId
+    ? `logicbuilders:v1:ai-hints:maze:${authUserId}:${taskId || "default"}`
+    : "";
+
+
+  useEffect(() => {
+    if (!authReady || !authUserId || !hintStorageKey) return;
+
+    const saved = Number(localStorage.getItem(hintStorageKey));
+    const safeCount = Number.isFinite(saved)
+      ? Math.max(0, Math.min(saved, 3))
+      : 0;
+
+    setHintsUsed(safeCount);
+  }, [authReady, authUserId, hintStorageKey]);
+
+  const [unlockedLevel, setUnlockedLevel] = useState(1);
 
   useEffect(() => {
     const loadCustomMaze = async () => {
@@ -303,6 +372,7 @@ export default function Maze() {
           map,
           start: raw.start || game.start || { x: 0, y: 0 },
           startDirection: raw.startDirection || game.startDirection || "east",
+          allowedBlocks: normalizeCustomMazeAllowedBlocks(raw.allowedBlocks),
           goal,
         };
       }
@@ -327,6 +397,60 @@ export default function Maze() {
   const isCustomMaze = Boolean(customMazeLevels);
   const blockCapacity = isCustomMaze ? Infinity : DEFAULT_BLOCK_CAPACITY[level];
   const blocksUsed = countSourceBlocks(program);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadUnlockedProgress = async () => {
+      if (!authReady || !authUserId || !progressStorageKey) return;
+
+      const saved = Number(localStorage.getItem(progressStorageKey));
+      let unlocked = Number.isFinite(saved) && saved >= 1 ? Math.min(saved, 10) : 1;
+      const user = auth.currentUser;
+      const availableLevels = Object.keys(activeMazeLevels).map(Number).filter(Number.isFinite);
+      const maxLevel = availableLevels.length ? Math.max(...availableLevels) : 10;
+
+      if (user && taskId) {
+        try {
+          const snapshot = await getDocs(
+            query(collection(db, "progress"), where("studentId", "==", user.uid))
+          );
+          const completed = new Set();
+          snapshot.forEach((item) => {
+            const data = item.data();
+            if (data.taskId === taskId && data.status === "completed") {
+              const completedLevel = Number(data.level);
+              if (Number.isFinite(completedLevel)) completed.add(completedLevel);
+            }
+          });
+          let consecutive = 0;
+          while (completed.has(consecutive + 1)) consecutive += 1;
+          unlocked = Math.max(unlocked, Math.min(consecutive + 1, maxLevel));
+        } catch (error) {
+          console.warn("Could not restore Maze level progress from Firestore:", error);
+        }
+      }
+
+      if (!cancelled) {
+        setUnlockedLevel(unlocked);
+        setLevel(unlocked);
+        localStorage.setItem(progressStorageKey, String(unlocked));
+      }
+    };
+
+    loadUnlockedProgress();
+    return () => { cancelled = true; };
+  }, [authReady, authUserId, progressStorageKey, taskId, customMazeLevels]);
+
+  const unlockNextLevel = (completedLevel) => {
+    setUnlockedLevel((prev) => {
+      const availableLevels = Object.keys(activeMazeLevels).map(Number).filter(Number.isFinite);
+      const maxLevel = availableLevels.length ? Math.max(...availableLevels) : 10;
+      const next = Math.min(Math.max(prev, Number(completedLevel) + 1), maxLevel);
+      if (progressStorageKey) localStorage.setItem(progressStorageKey, String(next));
+      return next;
+    });
+  };
 
   useEffect(() => {
     resetLevelState(currentLevel);
@@ -364,49 +488,62 @@ export default function Maze() {
   };
 
   const getPaletteBlocks = () => {
-    const blocks = [
+    const moveBlocks = [
       { type: "moveForward", label: "Move Forward", symbol: "⬆️" },
       { type: "turn", label: "Turn Left", symbol: "↩️", turn: "left" },
       { type: "turn", label: "Turn Right", symbol: "↪️", turn: "right" },
     ];
 
-    if (level >= 3 || isCustomMaze) {
-      blocks.push({
-        type: "repeatUntilGoal",
-        label: "Repeat Until Goal",
-        symbol: "🔁",
-        body: [],
-      });
+    const repeatBlock = {
+      type: "repeatUntilGoal",
+      label: "Repeat Until Goal",
+      symbol: "🔁",
+      body: [],
+    };
+
+    const genericIfPathBlock = {
+      type: "ifPath",
+      label: "If Path",
+      symbol: "❓",
+      condition: "ahead",
+      body: [],
+    };
+
+    const ifElseBlock = {
+      type: "ifElse",
+      label: "If / Else",
+      symbol: "🔀",
+      condition: "ahead",
+      thenBody: [],
+      elseBody: [],
+    };
+
+    if (isCustomMaze) {
+      const allowed = normalizeCustomMazeAllowedBlocks(currentLevel.allowedBlocks);
+      return [...moveBlocks, repeatBlock, genericIfPathBlock, ifElseBlock].filter(
+        (block) => allowed.includes(block.type)
+      );
     }
 
-    if (level === 6 && !isCustomMaze) {
+    const blocks = [...moveBlocks];
+
+    if (level >= 3) {
+      blocks.push(repeatBlock);
+    }
+
+    if (level === 6) {
       blocks.push({
-        type: "ifPath",
+        ...genericIfPathBlock,
         label: "If Path Left",
-        symbol: "❓",
         condition: "left",
         conditionLocked: true,
-        body: [],
       });
-    } else if (level >= 7 || isCustomMaze) {
-      blocks.push({
-        type: "ifPath",
-        label: "If Path",
-        symbol: "❓",
-        condition: "ahead",
-        body: [],
-      });
+    } else if (level >= 7) {
+      blocks.push(genericIfPathBlock);
     }
 
-    if (level >= 9 || isCustomMaze) {
-      blocks.push({
-        type: "ifElse",
-        label: "If / Else",
-        symbol: "🔀",
-        condition: "ahead",
-        thenBody: [],
-        elseBody: [],
-      });
+    if (level >= 9) {
+      blocks.push(ifElseBlock);
     }
 
     return blocks;
@@ -670,12 +807,15 @@ export default function Maze() {
     setMessage(`🎯 ${levelData.goalText || "Reach the flag."}`);
     setAiHint("");
     setHintLoading(false);
-    setHintsUsed(0);
     setRunning(false);
   }
 
   const changeLevel = (newLevel) => {
     if (running) return;
+    if (Number(newLevel) > unlockedLevel) {
+      setMessage("🔒 Complete the previous level first.");
+      return;
+    }
     setLevel(newLevel);
   };
 
@@ -687,7 +827,6 @@ export default function Maze() {
     setFacing(DIRECTION_INDEX[currentLevel.startDirection] ?? 1);
     setMessage(`🎯 ${currentLevel.goalText || "Reach the flag."}`);
     setAiHint("");
-    setHintsUsed(0);
     setRunning(false);
 
     if (!wasRunning) stopRequestedRef.current = false;
@@ -831,6 +970,7 @@ export default function Maze() {
 
           if (atGoal()) {
             const score = calculateScore(sourceBlocks);
+            unlockNextLevel(level);
             setMessage(`🎉 Success! Level ${level} completed! Score: ${score}`);
             await saveProgress("completed", score, executedCommands, sourceBlocks);
             setRunning(false);
@@ -844,6 +984,7 @@ export default function Maze() {
 
     if (atGoal()) {
       const score = calculateScore(sourceBlocks);
+      unlockNextLevel(level);
       await saveProgress("completed", score, executedCommands, sourceBlocks);
       setMessage(`🎉 Success! Level ${level} completed! Score: ${score}`);
       setRunning(false);
@@ -880,13 +1021,15 @@ export default function Maze() {
       setHintLoading(true);
       setAiHint("");
 
-      const response = await fetch("http://localhost:5000/api/ai/hint", {
+      const response = await fetch(AI_HINT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           game: "maze",
           level,
           title: mazeTitle || "Maze Game",
+          hintNumber: hintsUsed + 1,
+          previousHint: aiHint || "",
           blocks: program,
           blocksUsed: countSourceBlocks(program),
           optimalBlocks: Number(activeOptimalBlocks?.[level] || activeOptimalBlocks?.[String(level)] || 10),
@@ -900,6 +1043,7 @@ export default function Maze() {
             player,
             facing: DIRS[facing].name,
             goal: currentLevel.goal,
+            goalText: currentLevel.goalText,
             map: mazeMap,
             blockCapacity: Number.isFinite(blockCapacity) ? blockCapacity : null,
             availableBlocks: getPaletteBlocks().map((block) => block.type),
@@ -915,7 +1059,13 @@ export default function Maze() {
       }
 
       setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
-      setHintsUsed((prev) => prev + 1);
+      setHintsUsed((prev) => {
+        const next = Math.min(prev + 1, 3);
+        if (hintStorageKey) {
+          localStorage.setItem(hintStorageKey, String(next));
+        }
+        return next;
+      });
     } catch (error) {
       console.error("AI hint error:", error);
       setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Τρέξε πρώτα npm run server.");
@@ -960,23 +1110,789 @@ export default function Maze() {
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
     >
+      <style>{`.maze-page {
+  min-height: 100vh;
+  padding: 34px;
+  color: #172033;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background:
+    radial-gradient(circle at 15% 0%, rgba(37, 99, 235, 0.13), transparent 28%),
+    radial-gradient(circle at 92% 8%, rgba(124, 58, 237, 0.10), transparent 24%),
+    linear-gradient(180deg, #f8fbff 0%, #eef3f9 100%);
+}
+
+.maze-page *,
+.maze-page *::before,
+.maze-page *::after {
+  box-sizing: border-box;
+}
+
+.maze-header {
+  max-width: 1180px;
+  margin: 0 auto 28px;
+  padding: 26px 28px 24px;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(203, 213, 225, 0.75);
+  border-radius: 26px;
+  box-shadow: 0 18px 55px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(14px);
+}
+
+.maze-header::before {
+  content: "LOGIC BUILDERS • MAZE";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 11px;
+  margin-bottom: 8px;
+  border-radius: 999px;
+  background: #eaf1ff;
+  color: #3159c7;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.11em;
+}
+
+.maze-header h1 {
+  margin: 5px 0 6px;
+  font-size: clamp(28px, 4vw, 42px);
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  color: #101828;
+}
+
+.maze-header > p {
+  max-width: 760px;
+  margin: 0 auto;
+  color: #667085;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.level-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 20px;
+  flex-wrap: wrap;
+}
+
+.level-btn {
+  min-width: 86px;
+  padding: 10px 14px;
+  border: 1px solid #d7e0eb;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #344054;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 800;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.04);
+  transition: transform 150ms ease, box-shadow 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+
+.level-btn:not(:disabled):hover {
+  transform: translateY(-2px);
+  border-color: #9db7ff;
+  background: #ffffff;
+  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.10);
+}
+
+.level-btn:disabled {
+  background: #f1f5f9;
+  color: #98a2b3;
+  border-color: #e2e8f0;
+  box-shadow: none;
+}
+
+.active-level,
+.active-level:disabled {
+  color: #ffffff;
+  border-color: #3159c7;
+  background: linear-gradient(135deg, #3569e8, #2755c7);
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.24);
+}
+
+.maze-layout {
+  max-width: 1480px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(520px, 1fr) 300px 390px;
+  gap: 22px;
+  align-items: flex-start;
+}
+
+.maze-board,
+.blocks-panel {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #dfe7f0;
+  border-radius: 24px;
+  box-shadow: 0 16px 44px rgba(15, 23, 42, 0.08);
+}
+
+.maze-board {
+  padding: 28px;
+}
+
+.blocks-panel {
+  padding: 22px;
+}
+
+.maze-board::before,
+.blocks-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, #3159c7, #7c3aed);
+  opacity: 0.95;
+}
+
+.palette-panel::before {
+  background: linear-gradient(90deg, #2563eb, #0ea5e9);
+}
+
+.program-panel::before {
+  background: linear-gradient(90deg, #7c3aed, #ec4899);
+}
+
+.maze-board h2,
+.blocks-panel h2 {
+  margin: 0 0 8px;
+  color: #101828;
+  letter-spacing: -0.025em;
+}
+
+.maze-board h2 {
+  text-align: center;
+  font-size: 25px;
+}
+
+.blocks-panel h2 {
+  font-size: 20px;
+}
+
+#maze {
+  position: relative;
+  display: grid;
+  justify-content: center;
+  gap: 5px;
+  width: fit-content;
+  margin: 22px auto 4px;
+  padding: 18px;
+  border: 1px solid #c9d5e2;
+  border-radius: 22px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.05), transparent 55%),
+    #263446;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 12px 24px rgba(255, 255, 255, 0.035),
+    0 18px 34px rgba(15, 23, 42, 0.16);
+}
+
+.cell {
+  position: relative;
+  isolation: isolate;
+  width: 60px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid #c7d1dc;
+  border-radius: 10px;
+  background:
+    linear-gradient(145deg, rgba(255,255,255,.95), rgba(224,231,239,.94)),
+    #e9eef4;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.95),
+    inset 0 -2px 0 rgba(148,163,184,.18),
+    0 2px 4px rgba(15,23,42,.08);
+  transition: transform 180ms ease, box-shadow 180ms ease, filter 180ms ease;
+}
+
+.cell:not(.wall)::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  z-index: -1;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: linear-gradient(135deg, rgba(255,255,255,.4), rgba(148,163,184,.04));
+}
+
+.wall {
+  border-color: #243244;
+  background:
+    linear-gradient(90deg, transparent 48%, rgba(255,255,255,.07) 49%, rgba(255,255,255,.07) 51%, transparent 52%),
+    linear-gradient(0deg, transparent 48%, rgba(255,255,255,.07) 49%, rgba(255,255,255,.07) 51%, transparent 52%),
+    linear-gradient(145deg, #334155, #172033);
+  background-size: 28px 28px, 28px 28px, auto;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.10),
+    inset 0 -4px 8px rgba(0,0,0,.20),
+    0 3px 5px rgba(15,23,42,.16);
+}
+
+.wall::after {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  border-radius: 7px;
+  border: 1px solid rgba(255,255,255,.06);
+  pointer-events: none;
+}
+
+.goal {
+  border-color: #f2ba4b;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(255,255,255,.95) 0 14%, transparent 15%),
+    linear-gradient(145deg, #fff3bd, #f6c453);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.85),
+    0 0 0 4px rgba(245, 158, 11, 0.10),
+    0 8px 18px rgba(245, 158, 11, 0.22);
+  animation: goalPulse 2.2s ease-in-out infinite;
+}
+
+.player {
+  z-index: 2;
+  border-color: #78b9ff;
+  background: linear-gradient(145deg, #e8f4ff, #b9ddff);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.9),
+    0 0 0 4px rgba(37,99,235,.12),
+    0 10px 20px rgba(37,99,235,.20);
+  transform: scale(1.035);
+}
+
+.goal.player {
+  background: linear-gradient(145deg, #e8f4ff, #ffe9a7);
+}
+
+@keyframes goalPulse {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 0 0 3px rgba(245,158,11,.08), 0 8px 18px rgba(245,158,11,.18); }
+  50% { box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 0 0 7px rgba(245,158,11,.13), 0 10px 24px rgba(245,158,11,.28); }
+}
+
+.message {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 20px 0 0;
+  padding: 12px 16px;
+  text-align: center;
+  border: 1px solid #dbe3ec;
+  border-radius: 14px;
+  background: #f8fafc;
+  color: #475467;
+  font-size: 15px;
+  font-weight: 750;
+  line-height: 1.45;
+}
+
+.small-help {
+  margin: -3px 0 16px;
+  color: #7a8699;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.drag-block-list {
+  display: grid;
+  gap: 11px;
+}
+
+.drag-block {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 13px;
+  background: linear-gradient(135deg, #3772f0, #2857c7);
+  color: white;
+  cursor: grab;
+  font-size: 14px;
+  font-weight: 800;
+  text-align: left;
+  box-shadow: 0 5px 0 #1e48a9, 0 9px 18px rgba(37,99,235,.14);
+  touch-action: none;
+  transition: transform 140ms ease, box-shadow 140ms ease, filter 140ms ease;
+}
+
+.drag-block:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.04);
+}
+
+.drag-block:active {
+  cursor: grabbing;
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 #1e48a9;
+}
+
+.repeat-drag-block {
+  background: linear-gradient(135deg, #fb923c, #ea580c);
+  box-shadow: 0 5px 0 #b94408, 0 9px 18px rgba(234,88,12,.14);
+}
+
+.if-drag-block {
+  background: linear-gradient(135deg, #8b5cf6, #6d28d9);
+  box-shadow: 0 5px 0 #5421ac, 0 9px 18px rgba(109,40,217,.14);
+}
+
+.program-drop-zone {
+  min-height: 430px;
+  padding: 15px;
+  margin-bottom: 18px;
+  border: 2px dashed #cad5e2;
+  border-radius: 17px;
+  background:
+    linear-gradient(rgba(255,255,255,.76), rgba(255,255,255,.76)),
+    repeating-linear-gradient(0deg, transparent 0 28px, #e5eaf1 29px 30px);
+  transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.drop-active {
+  border-color: #5275df;
+  background: #eef4ff;
+  box-shadow: inset 0 0 0 3px rgba(49,89,199,.08);
+}
+
+.empty-program,
+.empty-repeat {
+  margin: 16px 0;
+  color: #98a2b3;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.program-normal-block {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid #bad0fb;
+  border-left: 5px solid #3b6fe5;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #eef5ff, #dce9ff);
+  color: #244aa5;
+  font-size: 14px;
+  font-weight: 800;
+  box-shadow: 0 4px 10px rgba(37,99,235,.08);
+}
+
+.if-program-block {
+  border-color: #d8c4ff;
+  background: linear-gradient(135deg, #f5f1ff, #ece5ff);
+  color: #6331b5;
+}
+
+.program-repeat-block {
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid #fed7aa;
+  border-left: 6px solid #f07a24;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #fffaf4, #fff1df);
+  box-shadow: 0 5px 14px rgba(249,115,22,.08);
+}
+
+.program-repeat-block.if-program-block {
+  border-color: #dac8ff;
+  border-left-color: #7c3aed;
+  background: linear-gradient(135deg, #fbf9ff, #f1ebff);
+}
+
+.program-repeat-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 10px;
+  color: #9a4a11;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.if-program-block .program-repeat-header {
+  color: #6331b5;
+}
+
+.repeat-drop-zone {
+  min-height: 68px;
+  padding: 11px;
+  margin-left: 10px;
+  border: 2px dashed #fac48d;
+  border-radius: 11px;
+  background: rgba(255,255,255,.84);
+}
+
+.if-program-block .repeat-drop-zone {
+  border-color: #ccb5f5;
+}
+
+.repeat-input-inline {
+  min-width: 74px;
+  max-width: 110px;
+  margin: 0 5px;
+  padding: 6px 7px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #344054;
+  font-weight: 800;
+  text-align: center;
+  outline: none;
+}
+
+.repeat-input-inline:focus {
+  border-color: #6687e8;
+  box-shadow: 0 0 0 3px rgba(49,89,199,.10);
+}
+
+.actions {
+  display: flex;
+  gap: 9px;
+  margin-bottom: 18px;
+}
+
+.actions button {
+  min-height: 44px;
+  transition: transform 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+}
+
+.actions button:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.actions button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.run-btn,
+.clear-btn {
+  flex: 1;
+  padding: 11px 12px;
+  border: none;
+  border-radius: 11px;
+  color: white;
+  cursor: pointer;
+  font-weight: 850;
+}
+
+.run-btn {
+  background: linear-gradient(135deg, #20ad62, #11824a);
+  box-shadow: 0 7px 16px rgba(22,163,74,.18);
+}
+
+.clear-btn {
+  background: linear-gradient(135deg, #ef5a5a, #cf3333);
+  box-shadow: 0 7px 16px rgba(220,38,38,.16);
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  color: #3159c7;
+  font-size: 14px;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.back-link::before {
+  content: "←";
+}
+
+.back-link:hover {
+  text-decoration: underline;
+}
+
+.drag-preview {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 9999;
+  padding: 12px 16px;
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 13px;
+  background: rgba(17,24,39,.94);
+  color: white;
+  font-weight: 800;
+  box-shadow: 0 16px 35px rgba(15,23,42,.28);
+  pointer-events: none;
+}
+
+@media (max-width: 1280px) {
+  .maze-layout {
+    grid-template-columns: minmax(500px, 1fr) 300px;
+  }
+
+  .program-panel {
+    grid-column: 1 / -1;
+  }
+
+  .program-drop-zone {
+    min-height: 280px;
+  }
+}
+
+@media (max-width: 900px) {
+  .maze-page {
+    padding: 18px;
+  }
+
+  .maze-header {
+    padding: 22px 16px;
+    border-radius: 20px;
+  }
+
+  .maze-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .program-panel {
+    grid-column: auto;
+  }
+
+  .maze-board,
+  .blocks-panel {
+    padding: 20px;
+    border-radius: 20px;
+  }
+
+  #maze {
+    max-width: 100%;
+    overflow-x: auto;
+    justify-content: start;
+  }
+}
+
+@media (max-width: 560px) {
+  .maze-page {
+    padding: 12px;
+  }
+
+  .maze-header h1 {
+    font-size: 28px;
+  }
+
+  .level-btn {
+    min-width: 72px;
+    padding: 9px 10px;
+  }
+
+  .actions {
+    flex-direction: column;
+  }
+}
+
+
+/* ---------------------------------------------------------
+   Shared Logic Builders page layout
+   Keep the enhanced Maze board + block styling above, but
+   use the same overall page structure as the other games.
+---------------------------------------------------------- */
+.maze-page {
+  min-height: 100vh;
+  background: #f3f6fb;
+  color: #1f2937;
+  padding: 28px;
+  font-family: Arial, sans-serif;
+}
+
+.maze-header {
+  max-width: none;
+  margin: 0 0 20px;
+  padding: 0;
+  text-align: center;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.maze-header::before {
+  content: none;
+  display: none;
+}
+
+.maze-header h1 {
+  margin: 0 0 8px;
+  font-size: 2em;
+  line-height: normal;
+  letter-spacing: normal;
+  color: #1f2937;
+}
+
+.maze-header > p {
+  max-width: none;
+  margin: 0 0 12px;
+  color: #1f2937;
+  font-size: 1em;
+  line-height: normal;
+}
+
+.level-buttons {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 22px;
+}
+
+.level-btn {
+  min-width: 0;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1e40af;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: bold;
+  box-shadow: none;
+  transition: none;
+}
+
+.level-btn:not(:disabled):hover {
+  transform: none;
+  border-color: transparent;
+  background: #dbeafe;
+  box-shadow: none;
+}
+
+.level-btn:disabled {
+  background: #e5e7eb;
+  color: #6b7280;
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+.active-level,
+.active-level:disabled {
+  background: #2563eb;
+  color: white;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.maze-layout {
+  max-width: none;
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(520px, 1fr) 300px 390px;
+  gap: 22px;
+  align-items: flex-start;
+}
+
+.maze-board,
+.blocks-panel {
+  background: white;
+  border: none;
+  border-radius: 18px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08);
+}
+
+.maze-board {
+  padding: 22px;
+  overflow-x: auto;
+}
+
+.blocks-panel {
+  padding: 22px;
+}
+
+.maze-board::before,
+.blocks-panel::before {
+  content: none;
+  display: none;
+}
+
+.maze-board h2 {
+  margin-top: 0;
+  text-align: left;
+  font-size: 1.5em;
+  letter-spacing: normal;
+}
+
+.blocks-panel h2 {
+  margin-top: 0;
+  font-size: 1.5em;
+  letter-spacing: normal;
+}
+
+.small-help {
+  color: #6b7280;
+  margin-top: -8px;
+  font-size: inherit;
+}
+
+.message {
+  min-height: 0;
+  display: block;
+  margin-top: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: #1f2937;
+  text-align: center;
+  font-size: 18px;
+  font-weight: bold;
+}
+
+.back-link {
+  color: #2563eb;
+  font-weight: bold;
+}
+
+.back-link::before {
+  content: none;
+}
+
+@media (max-width: 1200px) {
+  .maze-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .program-panel {
+    grid-column: auto;
+  }
+
+  .program-drop-zone {
+    min-height: 260px;
+  }
+}
+
+@media (max-width: 700px) {
+  .maze-page {
+    padding: 16px;
+  }
+
+  .maze-board,
+  .blocks-panel {
+    padding: 18px;
+  }
+}
+
+`}</style>
       <div className="maze-page">
         <div className="maze-header">
           <h1>{mazeTitle}</h1>
           <p>Program the robot using forward movement, turns, loops and path conditions.</p>
-
-          <div className="level-buttons">
-            {Object.keys(activeMazeLevels).map((l) => (
-              <button
-                key={l}
-                className={level === Number(l) ? "level-btn active-level" : "level-btn"}
-                onClick={() => changeLevel(Number(l))}
-                disabled={running}
-              >
-                Level {l}
-              </button>
-            ))}
-          </div>
 
           {!isCustomMaze && (
             <button
@@ -984,7 +1900,6 @@ export default function Maze() {
               onClick={showBlockExplanationsAgain}
               disabled={running}
               style={{
-                marginTop: "12px",
                 border: "none",
                 borderRadius: "999px",
                 padding: "9px 13px",
@@ -997,6 +1912,23 @@ export default function Maze() {
               Show block explanations again
             </button>
           )}
+        </div>
+
+        <div className="level-buttons">
+          {Object.keys(activeMazeLevels).map((l) => {
+            const levelNumber = Number(l);
+            const locked = levelNumber > unlockedLevel;
+            return (
+              <button
+                key={l}
+                className={level === levelNumber ? "level-btn active-level" : "level-btn"}
+                onClick={() => changeLevel(levelNumber)}
+                disabled={running || locked}
+              >
+                {locked ? "🔒" : "⭐"} {levelNumber}
+              </button>
+            );
+          })}
         </div>
 
         <div className="maze-layout drag-layout">
@@ -1105,7 +2037,7 @@ export default function Maze() {
 
               <button
                 onClick={getAIHint}
-                disabled={running || hintLoading}
+                disabled={running || hintLoading || hintsUsed >= 3}
                 style={{
                   flex: 1,
                   background: "#7c3aed",
@@ -1117,7 +2049,7 @@ export default function Maze() {
                   fontWeight: "bold",
                 }}
               >
-                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+                {hintLoading ? "Thinking..." : hintsUsed >= 3 ? "🤖 AI Hints Used (3/3)" : `🤖 AI Hint (${hintsUsed}/3)`}
               </button>
             </div>
 
@@ -1458,13 +2390,15 @@ function BlockBodyDropZone({ id, children }) {
 const hudBadgeStyle = {
   display: "inline-flex",
   alignItems: "center",
-  gap: "6px",
-  padding: "7px 11px",
+  gap: "7px",
+  padding: "8px 12px",
   borderRadius: "999px",
-  background: "#eef2ff",
-  color: "#3730a3",
-  fontWeight: "800",
-  fontSize: "13px",
+  background: "linear-gradient(135deg, #f8fafc, #eef4ff)",
+  border: "1px solid #d7e2f2",
+  color: "#344054",
+  boxShadow: "0 4px 10px rgba(15,23,42,.05)",
+  fontWeight: "850",
+  fontSize: "12px",
 };
 
 const playerDirectionStyle = {
@@ -1474,14 +2408,19 @@ const playerDirectionStyle = {
   alignItems: "center",
   justifyContent: "center",
   gap: "1px",
-  fontSize: "23px",
+  padding: "4px",
+  borderRadius: "10px",
+  background: "rgba(255,255,255,.62)",
+  boxShadow: "0 5px 12px rgba(37,99,235,.16)",
+  fontSize: "25px",
   lineHeight: 1,
 };
 
 const goalMarkerStyle = {
   position: "absolute",
-  fontSize: "25px",
   zIndex: 3,
+  filter: "drop-shadow(0 3px 4px rgba(146,64,14,.25))",
+  fontSize: "27px",
 };
 
 const branchLabelStyle = {
@@ -1495,11 +2434,13 @@ const dragHandleStyle = {
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
-  width: "24px",
-  height: "24px",
+  width: "25px",
+  height: "25px",
   marginRight: "8px",
-  borderRadius: "7px",
-  background: "rgba(255,255,255,.45)",
+  border: "1px solid rgba(100,116,139,.16)",
+  borderRadius: "8px",
+  background: "rgba(255,255,255,.64)",
+  color: "#667085",
   cursor: "grab",
   userSelect: "none",
   touchAction: "none",

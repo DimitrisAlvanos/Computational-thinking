@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { auth, db } from "./firebase";
-import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { onAuthStateChanged } from "firebase/auth";
+import { addDoc, collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import { calculateEfficiencyScore, countSourceBlocks } from "./scoring";
 import {
   DndContext,
@@ -12,10 +13,10 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-const ALWAYS_UNLOCK_LEVELS = true;
+
+const AI_HINT_URL = import.meta.env.VITE_AI_HINT_URL || "http://localhost:5000/api/ai/hint";
 const CANVAS_SIZE = 700;
 const STEP = 50;
-const STORAGE_KEY = "artistUnlockedLevel";
 
 const ARTIST_OPTIMAL_SOURCE_BLOCKS = {
   // Minimum source blocks for the intended efficient solution.
@@ -419,7 +420,9 @@ const buildCustomArtistLevels = (game) => {
         angle: angleFromLine(firstLine),
       },
       maxExpanded: Number(optimal[String(i)] || optimal[i] || 10),
-      allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
+      allowed: Array.isArray(raw.allowedBlocks)
+        ? raw.allowedBlocks
+        : ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
       target,
     });
   }
@@ -436,10 +439,39 @@ export default function ArtistGame() {
   const customGameIdFromUrl = searchParams.get("customGameId");
 
   const [currentLevelIndex, setCurrentLevelIndex] = useState(0);
-  const [unlockedLevel, setUnlockedLevel] = useState(() => {
-    const saved = Number(localStorage.getItem(STORAGE_KEY));
-    return Math.max(saved || 1, 10);
-  });
+  const [authUserId, setAuthUserId] = useState("");
+  const [authReady, setAuthReady] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUserId(user?.uid || "");
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const progressStorageKey = authUserId
+    ? `logicbuilders:v2:artist:${authUserId}:${taskId || customGameIdFromUrl || "default"}:unlocked`
+    : "";
+
+  const hintStorageKey = authUserId
+    ? `logicbuilders:v1:ai-hints:artist:${authUserId}:${taskId || customGameIdFromUrl || "default"}`
+    : "";
+
+
+  useEffect(() => {
+    if (!authReady || !authUserId || !hintStorageKey) return;
+
+    const saved = Number(localStorage.getItem(hintStorageKey));
+    const safeCount = Number.isFinite(saved)
+      ? Math.max(0, Math.min(saved, 3))
+      : 0;
+
+    setHintsUsed(safeCount);
+  }, [authReady, authUserId, hintStorageKey]);
+
+  const [unlockedLevel, setUnlockedLevel] = useState(1);
   const [program, setProgram] = useState([]);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
@@ -460,6 +492,57 @@ export default function ArtistGame() {
 
   const activeLevels = customLevels || LEVELS;
   const currentLevel = activeLevels[currentLevelIndex] || activeLevels[0];
+  const isCustomArtist = Boolean(customLevels);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadUnlockedProgress = async () => {
+      if (!authReady || !authUserId || !progressStorageKey) return;
+
+      const saved = Number(localStorage.getItem(progressStorageKey));
+      let unlocked = Number.isFinite(saved) && saved >= 1 ? Math.min(saved, 10) : 1;
+      const user = auth.currentUser;
+
+      if (user && taskId) {
+        try {
+          const snapshot = await getDocs(
+            query(collection(db, "progress"), where("studentId", "==", user.uid))
+          );
+          const completed = new Set();
+          snapshot.forEach((item) => {
+            const data = item.data();
+            if (data.taskId === taskId && data.status === "completed") {
+              const completedLevel = Number(data.level);
+              if (Number.isFinite(completedLevel)) completed.add(completedLevel);
+            }
+          });
+          let consecutive = 0;
+          while (completed.has(consecutive + 1)) consecutive += 1;
+          unlocked = Math.max(unlocked, Math.min(consecutive + 1, activeLevels.length));
+        } catch (error) {
+          console.warn("Could not restore Artist level progress from Firestore:", error);
+        }
+      }
+
+      if (!cancelled) {
+        setUnlockedLevel(unlocked);
+        setCurrentLevelIndex(Math.max(0, unlocked - 1));
+        localStorage.setItem(progressStorageKey, String(unlocked));
+      }
+    };
+
+    loadUnlockedProgress();
+    return () => { cancelled = true; };
+  }, [authReady, authUserId, progressStorageKey, taskId, activeLevels.length, customLevels]);
+
+  const unlockNextLevel = (completedLevel) => {
+    setUnlockedLevel((prev) => {
+      const next = Math.min(Math.max(prev, Number(completedLevel) + 1), activeLevels.length);
+      if (progressStorageKey) localStorage.setItem(progressStorageKey, String(next));
+      return next;
+    });
+  };
 
   const getOptimalSourceBlocks = () => {
     if (customLevels) return Number(currentLevel.maxExpanded || 10);
@@ -501,6 +584,8 @@ export default function ArtistGame() {
   };
 
   useEffect(() => {
+    if (loadingCustomGame || isCustomArtist) return;
+
     const currentLevelNumber = Number(currentLevel?.id);
     if (!currentLevelNumber) return;
 
@@ -512,7 +597,7 @@ export default function ArtistGame() {
     if (newlyAvailableExplanations.length > 0) {
       setBlockIntro(newlyAvailableExplanations);
     }
-  }, [currentLevel?.id]);
+  }, [currentLevel?.id, loadingCustomGame, isCustomArtist]);
 
   const closeBlockIntro = () => {
     blockIntro.forEach((explanation) => {
@@ -522,6 +607,8 @@ export default function ArtistGame() {
   };
 
   const showBlockExplanationsAgain = () => {
+    if (isCustomArtist) return;
+
     const currentLevelNumber = Number(currentLevel?.id);
     if (!currentLevelNumber) return;
 
@@ -583,6 +670,7 @@ export default function ArtistGame() {
     drawTargetPreview();
     setProgram([]);
     setMessage(`🎯 ${currentLevel.goal}`);
+    setAiHint("");
   }, [currentLevelIndex, currentLevel]);
 
   const makeBlock = (block) => ({
@@ -919,9 +1007,7 @@ export default function ArtistGame() {
     const score = calculateScore(sourceBlocksUsed, levelSolved);
 
     if (levelSolved) {
-      const nextUnlocked = Math.max(unlockedLevel, currentLevel.id + 1);
-      setUnlockedLevel(Math.min(nextUnlocked, activeLevels.length));
-      localStorage.setItem(STORAGE_KEY, String(Math.min(nextUnlocked, activeLevels.length)));
+      unlockNextLevel(currentLevel.id);
       setMessage(`✅ Perfect! Level ${currentLevel.id} completed. Score: ${score}`);
       await saveProgress("completed", score, expandedProgram.length);
     } else {
@@ -957,13 +1043,15 @@ export default function ArtistGame() {
       setHintLoading(true);
       setAiHint("");
 
-      const response = await fetch("http://localhost:5000/api/ai/hint", {
+      const response = await fetch(AI_HINT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           game: "artist",
           level: currentLevel.id,
           title: currentLevel.title || "Artist Game",
+          hintNumber: hintsUsed + 1,
+          previousHint: aiHint || "",
           blocks: program,
           blocksUsed: countSourceBlocks(program),
           optimalBlocks: getOptimalSourceBlocks(),
@@ -988,7 +1076,13 @@ export default function ArtistGame() {
       }
 
       setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
-      setHintsUsed((prev) => prev + 1);
+      setHintsUsed((prev) => {
+        const next = Math.min(prev + 1, 3);
+        if (hintStorageKey) {
+          localStorage.setItem(hintStorageKey, String(next));
+        }
+        return next;
+      });
     } catch (error) {
       console.error("AI hint error:", error);
       setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Τρέξε πρώτα npm run server.");
@@ -1011,7 +1105,7 @@ export default function ArtistGame() {
       taskTitle: taskSnap.exists() ? taskSnap.data().title : "Artist Game",
       classId: taskSnap.exists() ? taskSnap.data().classId : "",
       className: taskSnap.exists() ? taskSnap.data().className : "",
-      activityType: "artist",
+      activityType: isCustomArtist ? "custom-artist" : "artist",
       level: currentLevel.id,
       status,
       score,
@@ -1023,6 +1117,11 @@ export default function ArtistGame() {
 
   const goToLevel = (index) => {
     if (running) return;
+    const targetLevel = activeLevels[index]?.id || index + 1;
+    if (targetLevel > unlockedLevel) {
+      setMessage("🔒 Complete the previous level first.");
+      return;
+    }
     setCurrentLevelIndex(index);
   };
 
@@ -1042,26 +1141,29 @@ export default function ArtistGame() {
         <div style={styles.header}>
           <h1>{customGameTitle || "Artist Game"} 🎨</h1>
           <p>Drag blocks into the program. Change Move distance and Turn angle to create real shapes and pictures.</p>
-          <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "#eef2ff", color: "#3730a3", fontWeight: "bold", cursor: "pointer" }}>
-            Show block explanations again
-          </button>
+          {!isCustomArtist && (
+            <button type="button" onClick={showBlockExplanationsAgain} style={{ border: "none", borderRadius: "999px", padding: "9px 13px", background: "#eef2ff", color: "#3730a3", fontWeight: "bold", cursor: "pointer" }}>
+              Show block explanations again
+            </button>
+          )}
         </div>
 
         <div style={styles.levelBar}>
           {activeLevels.map((level, index) => {
-            const locked = false;
+            const locked = Number(level.id) > unlockedLevel;
             const active = index === currentLevelIndex;
             return (
               <button
                 key={level.id}
                 onClick={() => goToLevel(index)}
+                disabled={locked || running}
                 style={{
                   ...styles.levelBtn,
                   ...(active ? styles.levelBtnActive : {}),
                   ...(locked ? styles.levelBtnLocked : {}),
                 }}
               >
-                ⭐ {level.id}
+                {locked ? "🔒" : "⭐"} {level.id}
               </button>
             );
           })}
@@ -1154,8 +1256,8 @@ export default function ArtistGame() {
             <div style={styles.actions}>
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
               <button style={styles.clearBtn} onClick={clearCanvas} disabled={running}>🗑 Clear</button>
-              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading}>
-                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading || hintsUsed >= 3}>
+                {hintLoading ? "Thinking..." : hintsUsed >= 3 ? "🤖 AI Hints Used (3/3)" : `🤖 AI Hint (${hintsUsed}/3)`}
               </button>
             </div>
 

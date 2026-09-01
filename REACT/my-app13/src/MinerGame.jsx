@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { auth, db } from "./firebase";
-import { addDoc, collection, doc, getDoc } from "firebase/firestore";
+import { onAuthStateChanged } from "firebase/auth";
+import { addDoc, collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import {
   DndContext,
   DragOverlay,
@@ -11,6 +12,8 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+
+const AI_HINT_URL = import.meta.env.VITE_AI_HINT_URL || "http://localhost:5000/api/ai/hint";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -61,7 +64,7 @@ const MINER_BLOCK_TUTORIALS = {
 
 export default function MinerGame() {
   const [level, setLevel] = useState(1);
-  const [customLevel, setCustomLevel] = useState(null);
+  const [customLevels, setCustomLevels] = useState(null);
   const [miner, setMiner] = useState({ x: 0, y: 0 });
   const [program, setProgram] = useState([]);
   const [remainingDiamonds, setRemainingDiamonds] = useState({});
@@ -88,6 +91,39 @@ export default function MinerGame() {
   );
 
   const taskId = new URLSearchParams(window.location.search).get("taskId");
+  const [authUserId, setAuthUserId] = useState("");
+  const [authReady, setAuthReady] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUserId(user?.uid || "");
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const progressStorageKey = authUserId
+    ? `logicbuilders:v2:miner:${authUserId}:${taskId || "default"}:unlocked`
+    : "";
+
+  const hintStorageKey = authUserId
+    ? `logicbuilders:v1:ai-hints:miner:${authUserId}:${taskId || "default"}`
+    : "";
+
+
+  useEffect(() => {
+    if (!authReady || !authUserId || !hintStorageKey) return;
+
+    const saved = Number(localStorage.getItem(hintStorageKey));
+    const safeCount = Number.isFinite(saved)
+      ? Math.max(0, Math.min(saved, 3))
+      : 0;
+
+    setHintsUsed(safeCount);
+  }, [authReady, authUserId, hintStorageKey]);
+
+  const [unlockedLevel, setUnlockedLevel] = useState(1);
 
   const levels = {
     1: {
@@ -274,7 +310,62 @@ export default function MinerGame() {
     },
   };
 
-  const currentLevel = customLevel || levels[level];
+  const currentLevel = customLevels?.[level] || levels[level];
+  const isCustomMiner = Boolean(customLevels);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadUnlockedProgress = async () => {
+      if (!authReady || !authUserId || !progressStorageKey) return;
+
+      const saved = Number(localStorage.getItem(progressStorageKey));
+      let unlocked = Number.isFinite(saved) && saved >= 1 ? Math.min(saved, 10) : 1;
+      const user = auth.currentUser;
+      const availableLevels = Object.keys(customLevels || levels).map(Number).filter(Number.isFinite);
+      const maxLevel = availableLevels.length ? Math.max(...availableLevels) : 10;
+
+      if (user && taskId) {
+        try {
+          const snapshot = await getDocs(
+            query(collection(db, "progress"), where("studentId", "==", user.uid))
+          );
+          const completed = new Set();
+          snapshot.forEach((item) => {
+            const data = item.data();
+            if (data.taskId === taskId && data.status === "completed") {
+              const completedLevel = Number(data.level);
+              if (Number.isFinite(completedLevel)) completed.add(completedLevel);
+            }
+          });
+          let consecutive = 0;
+          while (completed.has(consecutive + 1)) consecutive += 1;
+          unlocked = Math.max(unlocked, Math.min(consecutive + 1, maxLevel));
+        } catch (error) {
+          console.warn("Could not restore Miner level progress from Firestore:", error);
+        }
+      }
+
+      if (!cancelled) {
+        setUnlockedLevel(unlocked);
+        setLevel(unlocked);
+        localStorage.setItem(progressStorageKey, String(unlocked));
+      }
+    };
+
+    loadUnlockedProgress();
+    return () => { cancelled = true; };
+  }, [authReady, authUserId, progressStorageKey, taskId, customLevels]);
+
+  const unlockNextLevel = (completedLevel) => {
+    setUnlockedLevel((prev) => {
+      const available = Object.keys(customLevels || levels).map(Number).filter(Number.isFinite);
+      const maxLevel = available.length ? Math.max(...available) : 10;
+      const next = Math.min(Math.max(prev, Number(completedLevel) + 1), maxLevel);
+      if (progressStorageKey) localStorage.setItem(progressStorageKey, String(next));
+      return next;
+    });
+  };
 
   const directionOptions = {
     up: { label: "Up", dx: 0, dy: -1, symbol: "⬆️" },
@@ -283,29 +374,32 @@ export default function MinerGame() {
     right: { label: "Right", dx: 1, dy: 0, symbol: "➡️" },
   };
 
-  const paletteBlocks = [
+  const allPaletteBlocks = [
     { type: "move", label: "Move", direction: "right", symbol: "➡️" },
     { type: "pickup", label: "Pick Up", symbol: "⛏️" },
-    ...(level >= MINER_BLOCK_TUTORIALS.repeat.firstLevel || customLevel
-      ? [{ type: "repeat", label: "Repeat", symbol: "🔁", times: 2, timesMode: "number", timesVar: "counter", body: [] }]
-      : []),
-    ...(level >= MINER_BLOCK_TUTORIALS.ifelse.firstLevel || customLevel
-      ? [
-          { type: "shovel", label: "Shovel", symbol: "🪏" },
-          {
-            type: "ifelse",
-            label: "If / Else",
-            symbol: "🔀",
-            condition: "diamond",
-            thenBody: [],
-            elseBody: [],
-          },
-        ]
-      : []),
-    ...(level >= MINER_BLOCK_TUTORIALS.for.firstLevel || customLevel
-      ? [{ type: "for", label: "Count With", symbol: "🔂", varName: "counter", start: 1, end: 3, step: 1, body: [] }]
-      : []),
+    { type: "shovel", label: "Shovel", symbol: "🪏" },
+    { type: "repeat", label: "Repeat", symbol: "🔁", times: 2, timesMode: "number", timesVar: "counter", body: [] },
+    {
+      type: "ifelse",
+      label: "If / Else",
+      symbol: "🔀",
+      condition: "diamond",
+      thenBody: [],
+      elseBody: [],
+    },
+    { type: "for", label: "Count With", symbol: "🔂", varName: "counter", start: 1, end: 3, step: 1, body: [] },
   ];
+
+  const paletteBlocks = isCustomMiner
+    ? allPaletteBlocks.filter((block) =>
+        (currentLevel.allowedBlocks || ["move", "pickup", "shovel", "repeat", "ifelse", "for"]).includes(block.type)
+      )
+    : allPaletteBlocks.filter((block) => {
+        if (block.type === "repeat" && level < MINER_BLOCK_TUTORIALS.repeat.firstLevel) return false;
+        if (["shovel", "ifelse"].includes(block.type) && level < MINER_BLOCK_TUTORIALS.ifelse.firstLevel) return false;
+        if (block.type === "for" && level < MINER_BLOCK_TUTORIALS.for.firstLevel) return false;
+        return true;
+      });
 
   useEffect(() => {
     const loadCustomGame = async () => {
@@ -333,36 +427,84 @@ export default function MinerGame() {
       }
 
       const game = gameSnap.data();
-      const map = [];
-      for (let y = 0; y < game.gridSize; y++) {
-        const row = [];
-        for (let x = 0; x < game.gridSize; x++) {
-          const key = `${x}-${y}`;
-          row.push(game.walls.includes(key) ? 1 : 0);
-        }
-        map.push(row);
-      }
+      const loadedCustomLevels = {};
 
-      const loadedCustomLevel = {
-        title: game.title,
-        map,
-        start: game.start,
-        diamonds: game.diamonds,
-        gravel: game.gravel || {},
-        hiddenItems: game.hiddenItems || {},
-        target: game.target,
-        optimalBlocks: game.optimalBlocks || 12,
+      const buildMap = (raw, size) => {
+        const map = [];
+        const walls = raw.walls || [];
+
+        for (let y = 0; y < size; y++) {
+          const row = [];
+          for (let x = 0; x < size; x++) {
+            const key = `${x}-${y}`;
+            row.push(walls.includes(key) ? 1 : 0);
+          }
+          map.push(row);
+        }
+
+        return map;
       };
 
-      setCustomLevel(loadedCustomLevel);
-      resetLevel(loadedCustomLevel);
+      if (game.minerLevels) {
+        for (let levelNumber = 1; levelNumber <= 10; levelNumber++) {
+          const raw =
+            game.minerLevels[levelNumber] ||
+            game.minerLevels[String(levelNumber)];
+
+          if (!raw) continue;
+
+          const size = Number(raw.gridSize || game.gridSize || 6);
+          loadedCustomLevels[levelNumber] = {
+            title: `${game.title || "Custom Miner Game"} - Level ${levelNumber}`,
+            goal: "Collect all target diamonds using the blocks selected by your teacher.",
+            map: buildMap(raw, size),
+            start: raw.start || { x: 0, y: 0 },
+            diamonds: raw.diamonds || {},
+            gravel: raw.gravel || {},
+            hiddenItems: raw.hiddenItems || {},
+            target: Number(raw.target || 0),
+            optimalBlocks: Number(
+              raw.optimalBlocks ||
+              game.optimalBlocks?.[levelNumber] ||
+              game.optimalBlocks?.[String(levelNumber)] ||
+              8
+            ),
+            allowedBlocks: Array.isArray(raw.allowedBlocks)
+              ? raw.allowedBlocks
+              : ["move", "pickup", "shovel", "repeat", "ifelse", "for"],
+          };
+        }
+      } else {
+        // Backward compatibility with old single-level custom Miner games.
+        const size = Number(game.gridSize || 6);
+        loadedCustomLevels[1] = {
+          title: game.title || "Custom Miner Game",
+          goal: "Collect all target diamonds using the available programming blocks.",
+          map: buildMap(game, size),
+          start: game.start || { x: 0, y: 0 },
+          diamonds: game.diamonds || {},
+          gravel: game.gravel || {},
+          hiddenItems: game.hiddenItems || {},
+          target: Number(game.target || 0),
+          optimalBlocks: Number(game.optimalBlocks || 12),
+          allowedBlocks: Array.isArray(game.allowedBlocks)
+            ? game.allowedBlocks
+            : ["move", "pickup", "shovel", "repeat", "ifelse", "for"],
+        };
+      }
+
+      if (Object.keys(loadedCustomLevels).length > 0) {
+        setCustomLevels(loadedCustomLevels);
+        setLevel(Number(Object.keys(loadedCustomLevels)[0]));
+        resetLevel(loadedCustomLevels[Number(Object.keys(loadedCustomLevels)[0])]);
+      }
     };
 
     loadCustomGame();
   }, [taskId]);
 
   useEffect(() => {
-    if (customLevel) return;
+    if (isCustomMiner) return;
 
     const newlyAvailableTutorials = Object.entries(MINER_BLOCK_TUTORIALS)
       .filter(([, tutorial]) => level >= tutorial.firstLevel)
@@ -372,7 +514,7 @@ export default function MinerGame() {
     if (newlyAvailableTutorials.length > 0) {
       setBlockIntro(newlyAvailableTutorials);
     }
-  }, [level, customLevel]);
+  }, [level, isCustomMiner]);
 
   const closeBlockIntro = () => {
     blockIntro.forEach((intro) => {
@@ -404,14 +546,20 @@ export default function MinerGame() {
     setMessage("");
     setAiHint("");
     setHintLoading(false);
-    setHintsUsed(0);
   };
 
   const changeLevel = (newLevel) => {
     if (running) return;
-    setCustomLevel(null);
+    if (Number(newLevel) > unlockedLevel) {
+      setMessage("🔒 Complete the previous level first.");
+      return;
+    }
+
+    const nextLevel = customLevels?.[newLevel] || levels[newLevel];
+    if (!nextLevel) return;
+
     setLevel(newLevel);
-    resetLevel(levels[newLevel]);
+    resetLevel(nextLevel);
   };
 
   const makeBlock = (block) => ({
@@ -729,8 +877,8 @@ export default function MinerGame() {
       taskTitle: taskSnap.exists() ? taskSnap.data().title : "Miner Game",
       classId: taskSnap.exists() ? taskSnap.data().classId : "",
       className: taskSnap.exists() ? taskSnap.data().className : "",
-      activityType: customLevel ? "custom-miner" : "miner",
-      level: customLevel ? "Custom" : level,
+      activityType: isCustomMiner ? "custom-miner" : "miner",
+      level,
       status,
       score,
       commandsUsed: countMinerSourceBlocks(program),
@@ -764,15 +912,17 @@ export default function MinerGame() {
       setHintLoading(true);
       setAiHint("");
 
-      const response = await fetch("http://localhost:5000/api/ai/hint", {
+      const response = await fetch(AI_HINT_URL, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
           game: "miner",
-          level: customLevel ? "custom" : level,
+          level,
           title: currentLevel.title || "Miner Game",
+          hintNumber: hintsUsed + 1,
+          previousHint: aiHint || "",
           blocks: program,
           blocksUsed: countMinerSourceBlocks(program),
           optimalBlocks: currentLevel.optimalBlocks,
@@ -794,6 +944,7 @@ export default function MinerGame() {
             hiddenItems: currentLevel.hiddenItems || {},
             revealedHiddenItems,
             clearedHiddenItems,
+            allowedBlocks: paletteBlocks.map((block) => block.type),
           },
         }),
       });
@@ -806,7 +957,13 @@ export default function MinerGame() {
       }
 
       setAiHint(data.hint || "Δεν μπόρεσα να βγάλω hint τώρα.");
-      setHintsUsed((prev) => prev + 1);
+      setHintsUsed((prev) => {
+        const next = Math.min(prev + 1, 3);
+        if (hintStorageKey) {
+          localStorage.setItem(hintStorageKey, String(next));
+        }
+        return next;
+      });
     } catch (error) {
       console.error("AI hint error:", error);
       setAiHint("Δεν μπόρεσα να συνδεθώ με το AI server. Έλεγξε ότι δουλεύει το /api/health.");
@@ -962,6 +1119,7 @@ export default function MinerGame() {
 
         if (currentCollected === currentLevel.target) {
           const score = calculateScore();
+          unlockNextLevel(level);
           setMessage(`🏆 Cave completed! Score: ${score}`);
           await saveProgress("completed", score, commandsUsed, currentCollected);
           setRunning(false);
@@ -1001,31 +1159,37 @@ export default function MinerGame() {
             Move through the cave, reveal hidden dirt, then use Pick Up for diamonds and Shovel for gravel.
           </p>
 
-          {!customLevel && (
-            <>
-              <div style={styles.levelButtons}>
-                {Object.keys(levels).map((l) => (
-                  <button
-                    key={l}
-                    style={Number(l) === level ? styles.activeLevelBtn : styles.levelBtn}
-                    onClick={() => changeLevel(Number(l))}
-                    disabled={running}
-                  >
-                    {l}
-                  </button>
-                ))}
-              </div>
-              <button style={styles.tutorialResetBtn} onClick={resetBlockTutorials} disabled={running}>
-                🔁 Show block explanations again
-              </button>
-            </>
+          <div style={styles.levelButtons}>
+            {Object.keys(customLevels || levels).map((l) => {
+              const levelNumber = Number(l);
+              const locked = levelNumber > unlockedLevel;
+              return (
+                <button
+                  key={l}
+                  style={{
+                    ...(levelNumber === level ? styles.activeLevelBtn : styles.levelBtn),
+                    ...(locked ? { opacity: 0.45, cursor: "not-allowed" } : {}),
+                  }}
+                  onClick={() => changeLevel(levelNumber)}
+                  disabled={running || locked}
+                >
+                  {locked ? "🔒 " : ""}{l}
+                </button>
+              );
+            })}
+          </div>
+
+          {!isCustomMiner && (
+            <button style={styles.tutorialResetBtn} onClick={resetBlockTutorials} disabled={running}>
+              🔁 Show block explanations again
+            </button>
           )}
         </div>
 
         <div style={styles.layout}>
           <div style={styles.boardCard}>
             <h2 style={styles.counter}>💎 Diamonds: {collected} / {currentLevel.target}</h2>
-            {!customLevel && currentLevel.goal && (
+            {currentLevel.goal && (
               <p style={styles.levelGoal}>🎯 {currentLevel.goal}</p>
             )}
             <div style={styles.caveFrame}>
@@ -1129,8 +1293,8 @@ export default function MinerGame() {
             <div style={styles.actions}>
               <button style={styles.runBtn} onClick={runProgram} disabled={running}>▶ Run</button>
               <button style={styles.clearBtn} onClick={clearProgram} disabled={running}>🗑 Clear</button>
-              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading}>
-                {hintLoading ? "Thinking..." : `🤖 AI Hint (${hintsUsed}/3)`}
+              <button style={styles.hintBtn} onClick={getAIHint} disabled={running || hintLoading || hintsUsed >= 3}>
+                {hintLoading ? "Thinking..." : hintsUsed >= 3 ? "🤖 AI Hints Used (3/3)" : `🤖 AI Hint (${hintsUsed}/3)`}
               </button>
             </div>
 
