@@ -289,7 +289,7 @@ export default function MusicGame() {
 
     loadUnlockedProgress();
     return () => { cancelled = true; };
-  }, [authReady, authUserId, progressStorageKey, taskId, customLevels]);
+  }, [authReady, authUserId, progressStorageKey, taskId, customTargets]);
 
   const unlockNextLevel = (completedLevel) => {
     setUnlockedLevel((prev) => {

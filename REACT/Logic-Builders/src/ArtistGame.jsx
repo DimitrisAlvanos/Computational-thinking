@@ -666,12 +666,14 @@ export default function ArtistGame() {
   }, [currentLevel]);
 
   useEffect(() => {
+    if (loadingCustomGame) return;
+
     clearDrawingOnly();
     drawTargetPreview();
     setProgram([]);
     setMessage(`🎯 ${currentLevel.goal}`);
     setAiHint("");
-  }, [currentLevelIndex, currentLevel]);
+  }, [currentLevelIndex, currentLevel, loadingCustomGame]);
 
   const makeBlock = (block) => ({
     ...block,
@@ -1125,12 +1127,6 @@ export default function ArtistGame() {
     setCurrentLevelIndex(index);
   };
 
-  const nextLevel = () => {
-    if (currentLevel.id < activeLevels.length) {
-      setCurrentLevelIndex((prev) => prev + 1);
-    }
-  };
-
   if (loadingCustomGame) {
     return <div style={styles.page}>Loading game...</div>;
   }
@@ -1194,16 +1190,6 @@ export default function ArtistGame() {
                 <h2>{currentLevel.title}</h2>
                 <p style={styles.goal}>{currentLevel.goal}</p>
               </div>
-              <button
-                style={{
-                  ...styles.nextBtn,
-                  opacity: currentLevel.id < activeLevels.length ? 1 : 0.45,
-                }}
-                onClick={nextLevel}
-                disabled={!(currentLevel.id < activeLevels.length)}
-              >
-                Next ▶
-              </button>
             </div>
 
             <div style={styles.canvasWrap}>
@@ -1640,7 +1626,6 @@ const styles = {
   hintBtn: { flex: 1, background: "#7c3aed", color: "white", border: "none", padding: "12px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
   aiHintBox: { marginTop: "-6px", marginBottom: "18px", padding: "13px", borderRadius: "14px", background: "#f5f3ff", border: "1px solid #c4b5fd", color: "#4c1d95" },
   aiHintText: { margin: "6px 0 0", lineHeight: 1.45 },
-  nextBtn: { background: "#111827", color: "white", border: "none", padding: "11px 14px", borderRadius: "12px", cursor: "pointer", fontWeight: "bold" },
   message: { fontSize: "18px", fontWeight: "bold", marginTop: "18px", textAlign: "center" },
   backLink: { color: "#2563eb", fontWeight: "bold" },
   dragHandle: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: "24px", height: "24px", borderRadius: "7px", background: "rgba(255,255,255,.45)", cursor: "grab", userSelect: "none", touchAction: "none", flexShrink: 0 },
