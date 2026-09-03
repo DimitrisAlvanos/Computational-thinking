@@ -52,7 +52,7 @@ export default function StudentHome() {
                 (window.location.href = "/student-tasks")
               }
             >
-              🎮 My Activities
+              🎮 My Tasks
             </button>
 
             <button
