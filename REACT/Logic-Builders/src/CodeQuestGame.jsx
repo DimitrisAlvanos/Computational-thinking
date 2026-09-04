@@ -1104,7 +1104,7 @@ export default function CodeQuestGame() {
       }
 
       if (!cancelled) {
-        // Code Quest is intentionally fully unlocked for testing/demo.
+        
         setUnlockedLevel(campaignLevels.length);
         localStorage.setItem(progressStorageKey, String(campaignLevels.length));
       }

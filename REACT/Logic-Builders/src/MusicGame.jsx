@@ -14,19 +14,21 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 
-const AI_HINT_URL = import.meta.env.VITE_AI_HINT_URL || "http://localhost:5000/api/ai/hint";
+const AI_HINT_URL =
+  import.meta.env.VITE_AI_HINT_URL ||
+  (import.meta.env.DEV
+    ? "http://localhost:5000/api/ai/hint"
+    : "/api/ai/hint");
 
 const REST = "REST";
 
 // Audio timing.
-// If the piano feels late, lower PIANO_START_DELAY_MS.
-// 0 = no artificial delay. If the MP3 itself has a tiny silent beginning,
-// increase PIANO_AUDIO_TRIM_SECONDS a little (for example 0.02 -> 0.05).
-const PIANO_START_DELAY_MS = 500;
+
+const PIANO_START_DELAY_MS = 0;
 const PIANO_AUDIO_TRIM_SECONDS = 0.03;
 
 // Violin audio timing.
-// Change only these three values if you want to tune the violin samples.
+
 const VIOLIN_START_DELAY_MS = 0;
 const VIOLIN_AUDIO_TRIM_SECONDS = 0.05;
 const VIOLIN_DURATION_MS = 1000;
@@ -95,19 +97,19 @@ export default function MusicGame() {
 
 
   const defaultTargets = {
-    // Level 1: sequence / order
+    
     1: {
       piano: ["C", "D", "E"],
       violin: [],
     },
 
-    // Level 2: first Repeat
+    
     2: {
       piano: ["C", "C", "C", "C"],
       violin: [],
     },
 
-    // Level 3: first reusable Function / motif
+    
     3: {
       piano: [
         "C", "D", "E",
@@ -119,8 +121,7 @@ export default function MusicGame() {
       violin: [],
     },
 
-    // Level 4: real, public-domain melody fragment:
-    // "Mary Had a Little Lamb" (simplified, with rests between phrases).
+    
     4: {
       piano: [
         "E", "D", "C", "D",
@@ -131,7 +132,7 @@ export default function MusicGame() {
       violin: [],
     },
 
-    // Level 5: reuse one motif in different places.
+    
     5: {
       piano: [
         "C", "D", "E",
@@ -145,25 +146,25 @@ export default function MusicGame() {
       violin: [],
     },
 
-    // Level 6: first two-track program.
+    
     6: {
       piano: ["C", "D", "E", "F"],
       violin: ["G", "F", "E", "D"],
     },
 
-    // Level 7: synchronization with rests.
+    
     7: {
       piano: ["C", REST, "E", REST, "G"],
       violin: [REST, "D", REST, "F", REST],
     },
 
-    // Level 8: two independent repeating patterns.
+    
     8: {
       piano: ["C", "E", "C", "E", "C", "E"],
       violin: ["G", "D", "G", "D", "G", "D"],
     },
 
-    // Level 9: combine Function + Repeat + two instruments.
+    
     9: {
       piano: [
         "C", "D", "E", REST,
@@ -176,8 +177,7 @@ export default function MusicGame() {
       ],
     },
 
-    // Level 10: Beethoven - Ode to Joy, opening phrase.
-    // E E F G | G F E D | C C D E | E D D
+    
     10: {
       piano: [
         "E", "E", "F", "G",
@@ -413,7 +413,7 @@ export default function MusicGame() {
                   violin: Array.isArray(raw.violin) ? raw.violin : [],
                 };
               } else {
-                // Backward compatibility with the previous one-track custom Music format.
+                
                 const notes = raw.notes || [];
                 const instrument = raw.instrument || "piano";
                 loadedTargets[i] = {
@@ -453,7 +453,7 @@ export default function MusicGame() {
   const notesByLevel = {
     1: ["C", "D", "E"],
     2: ["C", "D", "E"],
-    3: ["C", "D", "E"],
+    3: ["C", "D", "E", "G"],
     4: ["C", "D", "E", "G"],
     5: ["C", "D", "E", "G"],
     6: ["C", "D", "E", "F", "G"],
@@ -962,7 +962,7 @@ export default function MusicGame() {
     }
 
     if (hintsUsed >= 3) {
-      setAiHint("Έχεις χρησιμοποιήσει όλα τα διαθέσιμα AI hints για αυτό το level.");
+      setAiHint("Έχεις χρησιμοποιήσει όλα τα διαθέσιμα AI hints για αυτό το game.");
       return;
     }
 
@@ -994,7 +994,11 @@ export default function MusicGame() {
             violinUnlocked,
             pianoProgramExpanded: expandProgram(programs.piano),
             violinProgramExpanded: violinUnlocked ? expandProgram(programs.violin) : [],
-            targetMelody: target,
+            targetMelody: [
+              ...(target.piano || []),
+              ...(violinUnlocked ? target.violin || [] : []),
+            ],
+            targetTracks: target,
             functionBlocks,
             availableBlocks: availableBlocks.map((block) => block.type),
           },
@@ -1388,7 +1392,7 @@ function ViolinStrings({ title, notes, activeNote }) {
       <h3>{title}</h3>
 
       <div style={styles.violinBody}>
-        {["G", "D", "A", "E"].map((stringNote) => (
+        {notes.map((stringNote) => (
           <div key={stringNote} style={styles.violinStringRow}>
             <span style={styles.stringLabel}>{stringNote}</span>
 
@@ -1396,7 +1400,6 @@ function ViolinStrings({ title, notes, activeNote }) {
               style={{
                 ...styles.violinString,
                 ...(activeNote === stringNote ? styles.activeString : {}),
-                ...(!notes.includes(stringNote) ? styles.disabledString : {}),
               }}
             />
 

@@ -475,7 +475,7 @@ export default function MinerGame() {
           };
         }
       } else {
-        // Backward compatibility with old single-level custom Miner games.
+        
         const size = Number(game.gridSize || 6);
         loadedCustomLevels[1] = {
           title: game.title || "Custom Miner Game",

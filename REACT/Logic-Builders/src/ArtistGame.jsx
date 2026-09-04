@@ -20,17 +20,16 @@ const STEP = 50;
 
 const ARTIST_OPTIMAL_SOURCE_BLOCKS = {
   // Minimum source blocks for the intended efficient solution.
-  // Blocks inside Repeat count once as source blocks.
-  1: 2,  // Pen Down + Move Forward 100 (red is already the default)
-  2: 7,  // Color + Pen Down + 3 moves + 2 turns
-  3: 5,  // Color + Pen Down + Repeat + Move + Turn
-  4: 5,  // Color + Pen Down + Repeat + Move + Turn
-  5: 7,  // Color + Pen Down + 2 nested Repeats + Move + 2 Turns
-  6: 13, // Efficient house solution; no unnecessary orientation turn
-  7: 7,  // Color + Pen Down + Repeat + Move/Turn pattern
-  8: 9,  // Sun: Color + Pen Down + Repeat with pen-up return to center
-  9: 19, // Efficient intended sailboat traversal
-  10: 35, // Efficient intended rocket traversal
+  
+  1: 2,  
+  2: 7,  
+  3: 5,  
+  4: 5,  
+  5: 7,  
+  6: 13, 
+  7: 7,  
+  8: 9,  
+  9: 19, 
 };
 
 const targetFromCommands = (start, commands) => {
@@ -115,7 +114,7 @@ const LEVELS = [
   {
     id: 3,
     title: "Level 3 - Square",
-    goal: "Draw a green square. Use Repeat instead of writing the same commands four times.",
+    goal: "Draw a green square with 120 px sides and 90° corners.",
     start: { x: 280, y: 280, angle: 0 },
     maxExpanded: 10,
     allowed: ["moveForward", "turnRight", "penDown", "penColor", "repeat"],
@@ -138,7 +137,7 @@ const LEVELS = [
   {
     id: 4,
     title: "Level 4 - Golden Star",
-    goal: "Draw a yellow five-point star. Hint: Repeat 5 times and turn 144°.",
+    goal: "Draw a yellow five-point star. Each line is 180 px and each turn is 144°.",
     start: { x: 270, y: 430, angle: -18 },
     maxExpanded: 12,
     allowed: ["moveForward", "turnRight", "penDown", "penColor", "repeat"],
@@ -160,8 +159,8 @@ const LEVELS = [
   },
   {
     id: 5,
-    title: "Level 5 - Flower",
-    goal: "Draw a six-petal purple flower using nested Repeat blocks.",
+    title: "Level 5 - Geometric Pattern",
+    goal: "Draw the purple geometric pattern shown in the preview. Each line is 85 px, the inner turns are 120°, and the pattern rotates by 60° between repetitions.",
     start: { x: 350, y: 350, angle: -90 },
     maxExpanded: 30,
     allowed: ["moveForward", "turnLeft", "turnRight", "penDown", "penColor", "repeat"],
@@ -191,7 +190,7 @@ const LEVELS = [
   {
     id: 6,
     title: "Level 6 - House",
-    goal: "Draw a blue house with a red roof. Use Pen Up to move without drawing.",
+    goal: "Draw a blue house with 150 px sides and a red triangular roof. The two roof diagonals are about 106.1 px, with 45° and 90° turns.",
     start: { x: 260, y: 460, angle: -90 },
     maxExpanded: 28,
     allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
@@ -223,7 +222,7 @@ const LEVELS = [
   {
     id: 7,
     title: "Level 7 - Flying Bird",
-    goal: "Draw a black bird in the sky using diagonal lines and 60° turns.",
+    goal: "Draw a black bird using four diagonal lines of 80 px and 60° turns.",
     start: { x: 180, y: 350, angle: -30 },
     maxExpanded: 14,
     allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
@@ -245,7 +244,7 @@ const LEVELS = [
   {
     id: 8,
     title: "Level 8 - Sun",
-    goal: "Draw a yellow sun with 12 rays. Rotate 30° between rays.",
+    goal: "Draw a yellow sun with 12 rays. Each ray is 120 px long and the direction changes by 30° between rays.",
     start: { x: 350, y: 350, angle: -90 },
     maxExpanded: 80,
     allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
@@ -272,7 +271,7 @@ const LEVELS = [
   {
     id: 9,
     title: "Level 9 - Sailboat",
-    goal: "Draw a blue boat, a black mast and a red sail.",
+    goal: "Draw a sailboat. The blue boat has a 200 px base and two diagonal sides of about 141.4 px. The black mast is 180 px. The red sail uses sides of 110 px and about 155.6 px.",
     start: { x: 250, y: 430, angle: 0 },
     maxExpanded: 28,
     allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
@@ -304,7 +303,7 @@ const LEVELS = [
   {
     id: 10,
     title: "Level 10 - Rocket",
-    goal: "Final challenge: draw a purple rocket with orange fins and a red flame.",
+    goal: "Draw a purple rocket with orange fins and a red flame. The body uses 150 px sides, a 100 px base and 70.7 px diagonal nose lines. The fins use 70.7 px diagonals and 50 px sides, and the flame is 80 px long. The main turns are 45°, 90° and 135°.",
     start: { x: 300, y: 450, angle: -90 },
     maxExpanded: 40,
     allowed: ["moveForward", "turnLeft", "turnRight", "penUp", "penDown", "penColor", "repeat"],
@@ -671,7 +670,7 @@ export default function ArtistGame() {
     clearDrawingOnly();
     drawTargetPreview();
     setProgram([]);
-    setMessage(`🎯 ${currentLevel.goal}`);
+    setMessage("");
     setAiHint("");
   }, [currentLevelIndex, currentLevel, loadingCustomGame]);
 
@@ -880,7 +879,7 @@ export default function ArtistGame() {
     if (running) return;
     clearDrawingOnly();
     setProgram([]);
-    setMessage(`🎯 ${currentLevel.goal}`);
+    setMessage("");
   };
 
   const drawStartPoint = (ctx) => {
@@ -1485,7 +1484,7 @@ function drawCharacter(ctx, x, y, angle, scale = 1) {
 function normalizeColor(color) {
   const value = String(color || "").toLowerCase();
 
-  // Treat the two "black" values used by old/custom levels as the same basic color.
+  
   if (value === "#000000" || value === "#111827") return "black";
   if (value === "#ef4444") return "red";
   if (value === "#2563eb") return "blue";

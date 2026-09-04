@@ -362,8 +362,7 @@ export default function StudentTasks() {
 
     const anyPerfectScore = perfectScoreCount >= 1;
 
-    // A custom game is considered completed when the same custom task
-    // has completed records for all 10 levels.
+    
     const customTaskLevels = new Map();
 
     progressRecords.forEach((record) => {

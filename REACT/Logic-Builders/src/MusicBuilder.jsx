@@ -130,7 +130,7 @@ export default function MusicBuilder() {
       const data = levels[level];
 
       // New format: both tracks.
-      // Legacy fields are kept so older MusicGame versions can still load one-track custom levels.
+      
       const legacyInstrument = data.piano.length ? "piano" : "violin";
       const legacyNotes = legacyInstrument === "piano" ? data.piano : data.violin;
 

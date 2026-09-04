@@ -14,8 +14,7 @@ export const countSourceBlocks = (blocks = []) => {
     count += countSourceBlocks(block.thenBody || []);
     count += countSourceBlocks(block.elseBody || []);
 
-    // Shooter's While condition is itself a draggable block (e.g. True),
-    // so it is part of the source program and should count once.
+    
     if (block.condition && typeof block.condition === "object") {
       count += 1;
     }

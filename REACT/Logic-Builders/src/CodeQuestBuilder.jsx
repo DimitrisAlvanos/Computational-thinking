@@ -629,8 +629,7 @@ export default function CodeQuestBuilder() {
       title: title.trim(),
       type: "code-quest",
       teacherId,
-      // Kept for backwards compatibility with older saved games.
-      // Each level now stores its own rows/cols inside codeQuestLevels.
+      
       rows: levels[1]?.rows || 13,
       cols: levels[1]?.cols || 13,
       codeQuestLevels: serializeLevels(),

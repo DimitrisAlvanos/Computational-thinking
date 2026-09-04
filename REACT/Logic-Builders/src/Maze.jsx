@@ -43,8 +43,7 @@ const makeMazeMap = (rows, cols, pathCells, goal) => {
   return map;
 };
 
-// The levels follow the same educational progression as classic Blockly-style mazes,
-// but the layouts are original to Logic Builders.
+
 const DEFAULT_LEVELS = {
   1: {
     title: "Level 1 - Move Forward",
@@ -199,8 +198,7 @@ const DEFAULT_OPTIMAL_BLOCKS = {
   10: 6,
 };
 
-// Inspired by the pedagogical idea of Blockly Games Maze: later levels have a
-// small block budget so loops and conditions are necessary.
+
 const DEFAULT_BLOCK_CAPACITY = {
   1: Infinity,
   2: Infinity,
@@ -250,7 +248,7 @@ const normalizeCustomMazeAllowedBlocks = (allowed) => {
   const normalized = new Set();
 
   allowed.forEach((type) => {
-    // Backward compatibility with an earlier Builder schema.
+    
     if (type === "move") {
       normalized.add("moveForward");
       normalized.add("turn");
